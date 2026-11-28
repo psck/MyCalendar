@@ -71,6 +71,7 @@ public final class CalendarStore {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let recurrenceExpander = RecurrenceExpander()
     @ObservationIgnored private let icalParser = ICalParser()
+    @ObservationIgnored private let embeddedEvents: [CalendarEvent]
     @ObservationIgnored private var backgroundRefreshTask: Task<Void, Never>?
 
     // MARK: - Initialization
@@ -89,6 +90,7 @@ public final class CalendarStore {
         let cal = BilingualDateFormatter.makeMondayFirstCalendar()
         self.selectedDate = cal.startOfDay(for: now)
         self.displayedDate = cal.startOfDay(for: now)
+        self.embeddedEvents = EmbeddedHolidaysProvider.allEvents(calendar: cal)
 
         if let storedMode = userDefaults.string(forKey: AppPreferences.viewModeKey),
            let parsedMode = CalendarViewMode(rawValue: storedMode) {
@@ -116,7 +118,11 @@ public final class CalendarStore {
     // MARK: - Calendar Helpers
 
     public var localCalendars: [CalendarItem] {
-        calendars.filter { !$0.isSubscribed }
+        calendars.filter { !$0.isSubscribed && !$0.isEmbedded }
+    }
+
+    public var embeddedCalendars: [CalendarItem] {
+        calendars.filter(\.isEmbedded)
     }
 
     public var subscribedCalendars: [CalendarItem] {
@@ -145,6 +151,10 @@ public final class CalendarStore {
 
         var results: [EventOccurrence] = []
         for event in events where visibleIds.contains(event.calendarId) {
+            let expanded = recurrenceExpander.occurrences(of: event, in: range, calendar: cal)
+            results.append(contentsOf: expanded)
+        }
+        for event in embeddedEvents where visibleIds.contains(event.calendarId) {
             let expanded = recurrenceExpander.occurrences(of: event, in: range, calendar: cal)
             results.append(contentsOf: expanded)
         }
@@ -207,7 +217,7 @@ public final class CalendarStore {
         let searchInterval = DateInterval(start: referenceStart, end: referenceEnd)
 
         var matches: [EventOccurrence] = []
-        for event in events where visibleIds.contains(event.calendarId) {
+        for event in events + embeddedEvents where visibleIds.contains(event.calendarId) {
             let calName = calendarNames[event.calendarId] ?? ""
             let isMatch = event.title.lowercased().contains(loweredQuery)
                 || event.location.lowercased().contains(loweredQuery)
@@ -278,6 +288,7 @@ public final class CalendarStore {
     }
 
     public func deleteCalendar(id: String) {
+        guard !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
         calendars.removeAll { $0.id == id }
         events.removeAll { $0.calendarId == id }
         if editingCalendar?.id == id {
@@ -578,6 +589,7 @@ public final class CalendarStore {
             if let snapshot = try persistence.load() {
                 calendars = snapshot.calendars.isEmpty ? CalendarItem.defaults : snapshot.calendars
                 events = snapshot.events
+                ensureEmbeddedHolidayCalendars()
                 return
             }
         } catch {
@@ -585,11 +597,19 @@ public final class CalendarStore {
         }
 
         calendars = CalendarItem.defaults
+        ensureEmbeddedHolidayCalendars()
         if seedSampleDataIfEmpty {
             events = Self.makeSampleEvents(referenceDate: Date(), calendar: calendar)
             persist()
         } else {
             events = []
+        }
+    }
+
+    private func ensureEmbeddedHolidayCalendars() {
+        let existingIds = Set(calendars.map(\.id))
+        for embedded in EmbeddedHolidaysProvider.calendars where !existingIds.contains(embedded.id) {
+            calendars.append(embedded)
         }
     }
 

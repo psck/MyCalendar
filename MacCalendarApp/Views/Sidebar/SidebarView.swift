@@ -39,6 +39,7 @@ public struct SidebarView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 18) {
                     localCalendarsSection
+                    holidayCalendarsSection
                     subscribedCalendarsSection
                 }
                 .padding(.horizontal, 10)
@@ -146,6 +147,62 @@ public struct SidebarView: View {
                 Button("Delete Calendar", role: .destructive) {
                     store.deleteCalendar(id: item.id)
                 }
+            }
+        }
+    }
+
+    // MARK: - Embedded Holiday Calendars Section
+
+    private var holidayCalendarsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("HOLIDAYS (2026–2030)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.5)
+
+                Spacer()
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 2)
+
+            ForEach(store.embeddedCalendars) { calendarItem in
+                embeddedCalendarRow(calendarItem)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func embeddedCalendarRow(_ item: CalendarItem) -> some View {
+        let isHovered = hoveredCalendarId == item.id
+
+        HStack(spacing: 8) {
+            calendarCheckbox(item)
+
+            Text(item.name)
+                .font(.system(size: 13))
+                .foregroundStyle(item.isVisible ? .primary : .secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Image(systemName: "globe")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredCalendarId = hovering ? item.id : (hoveredCalendarId == item.id ? nil : hoveredCalendarId)
+        }
+        .contextMenu {
+            Button(item.isVisible ? "Hide Calendar" : "Show Calendar") {
+                store.toggleCalendarVisibility(id: item.id)
             }
         }
     }

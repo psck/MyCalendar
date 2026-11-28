@@ -30,8 +30,12 @@ public struct EventDetailPopover: View {
         calendarItem?.name ?? "Calendar"
     }
 
+    private var isEmbeddedHoliday: Bool {
+        calendarItem?.isEmbedded == true
+    }
+
     private var isSubscribedReadOnly: Bool {
-        occurrence.isReadOnly || (calendarItem?.isSubscribed == true)
+        occurrence.isReadOnly || (calendarItem?.isSubscribed == true) || isEmbeddedHoliday
     }
 
     private var trimmedLocation: String {
@@ -127,9 +131,9 @@ public struct EventDetailPopover: View {
 
             if isSubscribedReadOnly {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
+                    Image(systemName: isEmbeddedHoliday ? "globe" : "lock.fill")
                         .font(.caption2)
-                    Text("Subscribed (Read-Only)")
+                    Text(isEmbeddedHoliday ? "Built-in Holiday" : "Subscribed (Read-Only)")
                         .font(.caption2)
                         .fontWeight(.medium)
                 }
@@ -229,7 +233,10 @@ public struct EventDetailPopover: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             } else {
-                Label("Read-only subscribed event", systemImage: "info.circle")
+                Label(
+                    isEmbeddedHoliday ? "Read-only built-in holiday" : "Read-only subscribed event",
+                    systemImage: "info.circle"
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

@@ -294,22 +294,25 @@ public struct EventEditSheet: View {
     }
 
     private var readOnlyNoticeSection: some View {
-        Section {
+        let calItem = store.calendarItem(for: selectedCalendarId)
+        let isEmbedded = calItem?.isEmbedded == true
+
+        return Section {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "lock.fill")
+                Image(systemName: isEmbedded ? "globe" : "lock.fill")
                     .font(.headline)
                     .foregroundStyle(.orange)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Read-Only Subscribed Event")
+                    Text(isEmbedded ? "Read-Only Built-in Holiday" : "Read-Only Subscribed Event")
                         .font(.headline)
-                    if let calName = store.calendarItem(for: selectedCalendarId)?.name {
-                        Text("This event belongs to the subscribed calendar \"\(calName)\" and cannot be modified or deleted locally.")
+                    if let calName = calItem?.name {
+                        Text("This event belongs to \"\(calName)\" and cannot be modified or deleted locally.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("This event belongs to a subscribed calendar and cannot be modified or deleted locally.")
+                        Text("This event belongs to a read-only calendar and cannot be modified or deleted locally.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

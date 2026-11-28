@@ -76,6 +76,11 @@ public nonisolated struct CalendarItem: Identifiable, Hashable, Codable, Sendabl
         return !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Indicates whether this calendar is a built-in, read-only embedded holiday calendar.
+    public var isEmbedded: Bool {
+        EmbeddedHolidaysProvider.calendarIds.contains(id)
+    }
+
     /// SwiftUI color derived from `hexColor`.
     public var color: Color {
         Color(hex: hexColor)
