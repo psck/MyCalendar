@@ -1,0 +1,180 @@
+# MacCalendarApp
+
+A native macOS Calendar application built with **SwiftUI**, the **Observation** framework (`@Observable`), and **Swift Concurrency** (`async`/`await`, zero Combine). Designed with full English / Polish bilingual month headers, pure-Swift RFC 5545 iCalendar (`.ics`) import & remote feed subscriptions, local in-app zoom, a live calendar Dock icon, and zero system privilege prompts.
+
+---
+
+## Features
+
+- **Native macOS Calendar Layout**
+  - Collapsible sidebar with an interactive mini-month navigator and grouped **Local** and **Subscribed** calendar lists.
+  - Native macOS toolbar with view switcher, date navigation, live search, zoom controls, and appearance picker.
+  - Four complete calendar views: **Day**, **Week**, **Month**, and **Year**.
+  - Event creation and editing sheet with full recurrence rules, plus a quick event inspector popover.
+  - Lightweight **Menu Bar** quick-view popover running alongside the standard Dock icon.
+- **Bilingual English / Polish Month Names**
+  - Every month header consistently displays both the English and Polish nominative month names (e.g., `November / Listopad 2026`) across the toolbar, Month, Week (including cross-month ranges), Day, Year, Sidebar mini-month, and Menu Bar views.
+  - Uses English weekday abbreviations (`MON`–`SUN`) with **Monday** as the first day of the week (ISO-8601).
+- **iCal (`.ics`) Import & Remote Subscriptions**
+  - Pure-Swift RFC 5545 parser (`ICalParser`) supporting folded lines, full Polish/UTF-8 text, UTC / IANA / Windows timezones, `VALUE=DATE` all-day events, `DURATION`, `RRULE` expansion (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`), and `EXDATE` exclusions.
+  - Import local `.ics` files via **File > Import iCal File…** (`⌘I`) or drag-and-drop onto the main window, choosing an existing calendar or creating a new one with automatic `UID` deduplication.
+  - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
+- **Local In-App View Zoom**
+  - Adjustable zoom level from `60%` to `200%` (default `100%`) via keyboard shortcuts (`⌘+`, `⌘-`, `⌘0`), trackpad pinch (`MagnifyGesture`), or toolbar controls.
+  - Dynamically scales hour row height in Day & Week views, cell height and scrollable overflow in Month view, and month tile density in Year view.
+- **Dynamic Dock Icon & Single-Window Lifecycle**
+  - Live calendar Dock icon (`DockIconManager`) displaying the current month and day, automatically refreshing at midnight and upon waking from sleep.
+  - Single-instance primary window (`Window("MacCalendar", id: "main-calendar")`) backed by `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon always restores, reveals, and focuses the main calendar window.
+- **Dark Mode & Light Mode**
+  - Semantic macOS colors that adapt automatically to Light and Dark appearances, plus an in-app **System** / **Light** / **Dark** appearance switcher.
+- **Zero System Privileges & Strict Privacy**
+  - Runs fully inside the macOS App Sandbox (`ENABLE_APP_SANDBOX = YES`).
+  - Zero EventKit, Contacts, Location, or Privacy/TCC permission prompts.
+  - Uses only standard user-selected file read access (`ENABLE_USER_SELECTED_FILES = readonly`) for local `.ics` imports and outgoing network access (`ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES`) for remote iCal subscriptions.
+  - All user calendars, events, and metadata are persisted locally in `~/Library/Application Support/MacCalendarApp/calendar-store.json` (within the app's sandbox container).
+
+---
+
+## Bilingual Month Reference
+
+All dates follow ISO-8601 week numbering (Monday first: `MON`, `TUE`, `WED`, `THU`, `FRI`, `SAT`, `SUN`) and display the canonical English / Polish nominative month pair:
+
+| Month # | English | Polish (Nominative) | Combined Display |
+| :--- | :--- | :--- | :--- |
+| 1 | January | Styczeń | `January / Styczeń` |
+| 2 | February | Luty | `February / Luty` |
+| 3 | March | Marzec | `March / Marzec` |
+| 4 | April | Kwiecień | `April / Kwiecień` |
+| 5 | May | Maj | `May / Maj` |
+| 6 | June | Czerwiec | `June / Czerwiec` |
+| 7 | July | Lipiec | `July / Lipiec` |
+| 8 | August | Sierpień | `August / Sierpień` |
+| 9 | September | Wrzesień | `September / Wrzesień` |
+| 10 | October | Październik | `October / Październik` |
+| 11 | November | Listopad | `November / Listopad` |
+| 12 | December | Grudzień | `December / Grudzień` |
+
+Example toolbar header format: `November / Listopad 2026`. Cross-month week ranges display both bilingual month labels cleanly (e.g., `October / Październik – November / Listopad 2026`).
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌘N` | New Event |
+| `⌥⌘N` | New Local Calendar |
+| `⌘I` | Import iCal (`.ics`) File… |
+| `⌥⌘S` | Subscribe to Remote Calendar URL… |
+| `⌘R` | Refresh All Subscribed Calendars |
+| `⌘1` | Switch to Day View |
+| `⌘2` | Switch to Week View |
+| `⌘3` | Switch to Month View |
+| `⌘4` | Switch to Year View |
+| `⌘T` | Jump to Today |
+| `⌘←` | Previous Period (Day / Week / Month / Year) |
+| `⌘→` | Next Period (Day / Week / Month / Year) |
+| `⌘+` | Zoom In (up to `200%`) |
+| `⌘-` | Zoom Out (down to `60%`) |
+| `⌘0` | Reset Zoom (`100%`) |
+
+---
+
+## Project Structure
+
+```text
+MacCalendarApp/
+├── README.md
+├── AGENTS.md
+├── docs/
+│   └── ARCHITECTURE.md
+├── MacCalendarApp.xcodeproj/
+├── MacCalendarApp/
+│   ├── App/
+│   │   ├── MyApp.swift                    # @main SwiftUI App, Window, MenuBarExtra, Commands
+│   │   ├── AppDelegate.swift              # NSApplicationDelegate for Dock reopen & wake lifecycle
+│   │   └── DockIconManager.swift          # Dynamic live-date Dock tile renderer & midnight timer
+│   ├── Models/
+│   │   ├── Models.swift                   # Calendar, CalendarEvent, EventOccurrence, ViewMode
+│   │   ├── RecurrenceRule.swift           # RFC 5545 RRULE model & serialization
+│   │   └── AppPreferences.swift           # Zoom level, appearance mode, UI preferences
+│   ├── Services/
+│   │   ├── CalendarStore.swift            # @Observable central source of truth & async actions
+│   │   ├── PersistenceManager.swift       # Atomic JSON persistence in Application Support
+│   │   ├── ICalParser.swift               # Pure-Swift RFC 5545 (.ics) parser
+│   │   ├── RecurrenceExpander.swift       # RRULE + EXDATE occurrence expansion engine
+│   │   ├── SubscriptionService.swift      # Async URLSession fetcher & auto-refresh scheduler
+│   │   └── BilingualDateFormatter.swift   # ISO-8601 Monday-first & EN/PL month formatter
+│   └── Views/
+│       ├── Main/
+│       │   └── ContentView.swift          # NavigationSplitView shell, toolbar, search, drop target
+│       ├── Sidebar/
+│       │   ├── SidebarView.swift          # Collapsible sidebar with Local & Subscribed lists
+│       │   └── MiniMonthView.swift        # Compact bilingual Monday-first month navigator
+│       ├── Calendar/
+│       │   ├── MonthView.swift            # Zoomable monthly grid with overflow scrolling
+│       │   ├── WeekView.swift             # 7-day Monday-first timeline + all-day strip
+│       │   ├── DayView.swift              # Single-day hourly timeline + current-time indicator
+│       │   ├── YearView.swift             # 12-month bilingual overview with dynamic density
+│       │   └── TimelineLayoutHelper.swift # Pure overlap column-packing layout calculator
+│       ├── Sheets/
+│       │   ├── EventEditSheet.swift       # Create/edit event form with recurrence configuration
+│       │   ├── EventDetailPopover.swift   # Quick inspector popover for viewing/editing/deleting
+│       │   ├── CalendarEditSheet.swift    # Create/edit local calendar name & color
+│       │   ├── ICalImportSheet.swift      # .ics import preview, target calendar picker & dedup
+│       │   └── SubscribeCalendarSheet.swift # Remote https:// or webcal:// subscription setup
+│       └── MenuBar/
+│           └── MenuBarCalendarView.swift  # MenuBarExtra mini-month & upcoming events view
+└── MacCalendarAppTests/
+    ├── BilingualDateFormatterTests.swift  # Bilingual month names, ISO-8601 week boundaries
+    ├── ICalParserTests.swift              # Folding, UTF-8/Polish, timezones, DURATION, RRULE
+    ├── RecurrenceExpanderTests.swift      # DAILY/WEEKLY/MONTHLY/YEARLY, COUNT, UNTIL, EXDATE
+    ├── TimelineLayoutHelperTests.swift    # Overlap clustering & side-by-side column geometry
+    └── CalendarStoreTests.swift           # CRUD, UID dedup import, persistence round-trips
+```
+
+---
+
+## Building & Testing
+
+### Requirements
+
+- **Xcode** (macOS SDK matching the project deployment target)
+- **macOS** (native AppKit + SwiftUI)
+- No third-party package dependencies (100% Apple frameworks + pure Swift)
+
+### Build & Run in Xcode
+
+1. Open `MacCalendarApp.xcodeproj` in Xcode.
+2. Select the **MacCalendarApp** scheme and **My Mac** run destination.
+3. Press `⌘R` to build and run, or `⌘U` to run the Swift Testing suite.
+
+### Command Line
+
+```bash
+# Build the app
+xcodebuild -project MacCalendarApp.xcodeproj -scheme MacCalendarApp -configuration Debug build
+
+# Run unit tests (Swift Testing)
+xcodebuild -project MacCalendarApp.xcodeproj -scheme MacCalendarApp -destination 'platform=macOS' test
+```
+
+---
+
+## Privacy & Sandbox Entitlements
+
+MacCalendarApp is intentionally designed to require **zero system privacy permissions**:
+
+| Entitlement / Build Setting | Value | Purpose |
+| :--- | :--- | :--- |
+| `ENABLE_APP_SANDBOX` | `YES` | Standard macOS App Sandbox isolation |
+| `ENABLE_USER_SELECTED_FILES` | `readonly` | Reading user-selected `.ics` files via open panel or drag-and-drop |
+| `ENABLE_OUTGOING_NETWORK_CONNECTIONS` | `YES` | Fetching remote `https://` and `webcal://` calendar subscriptions |
+| EventKit / Contacts / Location | **Not used** | Zero TCC prompts or system calendar database coupling |
+
+---
+
+## Documentation
+
+- [Architecture & Design Guide](docs/ARCHITECTURE.md) — State flow, RFC 5545 parsing & recurrence expansion pipeline, JSON persistence schema, Dock icon lifecycle, and timeline overlap layout algorithm.
+- [Agent & Contributor Guide](AGENTS.md) — Strict engineering invariants, concurrency guidelines, testing conventions, and Xcode workflow.

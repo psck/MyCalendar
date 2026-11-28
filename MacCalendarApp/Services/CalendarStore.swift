@@ -1,0 +1,674 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// Central `@Observable` application store managing calendars, events, view navigation,
+/// preferences, local persistence, `.ics` imports, and remote iCal subscriptions.
+@Observable
+@MainActor
+public final class CalendarStore {
+    // MARK: - Persisted Domain State
+
+    public var calendars: [CalendarItem] = []
+    public var events: [CalendarEvent] = []
+
+    // MARK: - Navigation & Preferences State
+
+    public var selectedDate: Date
+    public var displayedDate: Date
+
+    public var viewMode: CalendarViewMode {
+        didSet {
+            userDefaults.set(viewMode.rawValue, forKey: AppPreferences.viewModeKey)
+        }
+    }
+
+    public var searchQuery: String = ""
+
+    public var zoomLevel: Double {
+        didSet {
+            let clamped = AppPreferences.clampedZoom(zoomLevel)
+            if clamped != zoomLevel {
+                zoomLevel = clamped
+                return
+            }
+            userDefaults.set(zoomLevel, forKey: AppPreferences.zoomLevelKey)
+        }
+    }
+
+    public var appearance: AppAppearance {
+        didSet {
+            userDefaults.set(appearance.rawValue, forKey: AppPreferences.appearanceKey)
+        }
+    }
+
+    // MARK: - Sync & Error State
+
+    public var syncingCalendarIds: Set<String> = []
+    public var lastErrorMessage: String?
+
+    // MARK: - UI Presentation State
+
+    public var isPresentingNewEventSheet: Bool = false
+    public var newEventInitialDate: Date = Date()
+    public var editingEvent: CalendarEvent?
+    public var inspectingOccurrence: EventOccurrence?
+    public var isPresentingNewCalendarSheet: Bool = false
+    public var editingCalendar: CalendarItem?
+    public var isPresentingSubscribeSheet: Bool = false
+    public var isPresentingFileImporter: Bool = false
+    public var pendingImport: ParsedICalendar?
+
+    // MARK: - Calendar Configuration & Dependencies
+
+    /// Monday-first Gregorian calendar (`firstWeekday = 2`) used across all calculations.
+    public var calendar: Calendar {
+        BilingualDateFormatter.makeMondayFirstCalendar()
+    }
+
+    @ObservationIgnored private let persistence: PersistenceManager
+    @ObservationIgnored private let subscriptionService: SubscriptionService
+    @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let recurrenceExpander = RecurrenceExpander()
+    @ObservationIgnored private let icalParser = ICalParser()
+    @ObservationIgnored private var backgroundRefreshTask: Task<Void, Never>?
+
+    // MARK: - Initialization
+
+    public init(
+        persistence: PersistenceManager = PersistenceManager(),
+        subscriptionService: SubscriptionService = SubscriptionService(),
+        userDefaults: UserDefaults = .standard,
+        seedSampleDataIfEmpty: Bool = true
+    ) {
+        self.persistence = persistence
+        self.subscriptionService = subscriptionService
+        self.userDefaults = userDefaults
+
+        let now = Date()
+        let cal = BilingualDateFormatter.makeMondayFirstCalendar()
+        self.selectedDate = cal.startOfDay(for: now)
+        self.displayedDate = cal.startOfDay(for: now)
+
+        if let storedMode = userDefaults.string(forKey: AppPreferences.viewModeKey),
+           let parsedMode = CalendarViewMode(rawValue: storedMode) {
+            self.viewMode = parsedMode
+        } else {
+            self.viewMode = .month
+        }
+
+        if userDefaults.object(forKey: AppPreferences.zoomLevelKey) != nil {
+            self.zoomLevel = AppPreferences.clampedZoom(userDefaults.double(forKey: AppPreferences.zoomLevelKey))
+        } else {
+            self.zoomLevel = AppPreferences.defaultZoom
+        }
+
+        if let storedAppearance = userDefaults.string(forKey: AppPreferences.appearanceKey),
+           let parsedAppearance = AppAppearance(rawValue: storedAppearance) {
+            self.appearance = parsedAppearance
+        } else {
+            self.appearance = .system
+        }
+
+        loadInitialState(seedSampleDataIfEmpty: seedSampleDataIfEmpty)
+    }
+
+    // MARK: - Calendar Helpers
+
+    public var localCalendars: [CalendarItem] {
+        calendars.filter { !$0.isSubscribed }
+    }
+
+    public var subscribedCalendars: [CalendarItem] {
+        calendars.filter(\.isSubscribed)
+    }
+
+    public var visibleCalendarIds: Set<String> {
+        Set(calendars.filter(\.isVisible).map(\.id))
+    }
+
+    public func calendarItem(for id: String) -> CalendarItem? {
+        calendars.first { $0.id == id }
+    }
+
+    public func color(forCalendarId id: String) -> Color {
+        calendarItem(for: id)?.color ?? .accentColor
+    }
+
+    // MARK: - Query API
+
+    /// Returns all visible event occurrences overlapping `range`, sorted chronologically.
+    public func occurrences(in range: DateInterval) -> [EventOccurrence] {
+        guard range.end > range.start else { return [] }
+        let visibleIds = visibleCalendarIds
+        let cal = calendar
+
+        var results: [EventOccurrence] = []
+        for event in events where visibleIds.contains(event.calendarId) {
+            let expanded = recurrenceExpander.occurrences(of: event, in: range, calendar: cal)
+            results.append(contentsOf: expanded)
+        }
+
+        return sortOccurrences(results)
+    }
+
+    /// Returns all visible occurrences falling on the calendar day of `date`.
+    public func occurrences(on date: Date) -> [EventOccurrence] {
+        let cal = calendar
+        let dayStart = cal.startOfDay(for: date)
+        guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else {
+            return []
+        }
+        return occurrences(in: DateInterval(start: dayStart, end: dayEnd))
+    }
+
+    /// Returns visible all-day (or multi-day spanning) occurrences on `date`.
+    public func allDayOccurrences(on date: Date) -> [EventOccurrence] {
+        occurrences(on: date).filter(\.isAllDay)
+    }
+
+    /// Returns visible timed (non-all-day) occurrences on `date`.
+    public func timedOccurrences(on date: Date) -> [EventOccurrence] {
+        occurrences(on: date).filter { !$0.isAllDay }
+    }
+
+    /// Returns `true` when at least one visible event occurs on `date`.
+    public func hasEvents(on date: Date) -> Bool {
+        !occurrences(on: date).isEmpty
+    }
+
+    /// Returns the number of visible event occurrences on `date`.
+    public func eventCount(on date: Date) -> Int {
+        occurrences(on: date).count
+    }
+
+    /// Returns up to `limit` upcoming visible occurrences starting at or ending after `date`.
+    public func upcomingOccurrences(from date: Date = Date(), limit: Int = 20) -> [EventOccurrence] {
+        guard limit > 0 else { return [] }
+        let cal = calendar
+        let horizonEnd = cal.date(byAdding: .day, value: 90, to: date) ?? date.addingTimeInterval(90 * 24 * 3600)
+        let interval = DateInterval(start: date, end: horizonEnd)
+        let matches = occurrences(in: interval).filter { $0.endDate >= date }
+        return Array(matches.prefix(limit))
+    }
+
+    /// Live search matches across visible calendars for `searchQuery`.
+    public var searchResults: [EventOccurrence] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let loweredQuery = trimmed.lowercased()
+        let cal = calendar
+        let visibleIds = visibleCalendarIds
+        let calendarNames = Dictionary(uniqueKeysWithValues: calendars.map { ($0.id, $0.name.lowercased()) })
+
+        let referenceStart = cal.date(byAdding: .year, value: -1, to: displayedDate) ?? displayedDate
+        let referenceEnd = cal.date(byAdding: .year, value: 2, to: displayedDate) ?? displayedDate
+        let searchInterval = DateInterval(start: referenceStart, end: referenceEnd)
+
+        var matches: [EventOccurrence] = []
+        for event in events where visibleIds.contains(event.calendarId) {
+            let calName = calendarNames[event.calendarId] ?? ""
+            let isMatch = event.title.lowercased().contains(loweredQuery)
+                || event.location.lowercased().contains(loweredQuery)
+                || event.notes.lowercased().contains(loweredQuery)
+                || calName.contains(loweredQuery)
+
+            guard isMatch else { continue }
+
+            let expanded = recurrenceExpander.occurrences(of: event, in: searchInterval, calendar: cal)
+            if expanded.isEmpty {
+                matches.append(
+                    EventOccurrence(
+                        event: event,
+                        startDate: event.startDate,
+                        endDate: event.endDate,
+                        isRecurringInstance: event.recurrenceRule != nil
+                    )
+                )
+            } else {
+                matches.append(contentsOf: expanded)
+            }
+        }
+
+        return sortOccurrences(matches)
+    }
+
+    // MARK: - Event CRUD API
+
+    public func addEvent(_ event: CalendarEvent) {
+        events.append(event)
+        persist()
+    }
+
+    public func updateEvent(_ event: CalendarEvent) {
+        guard let index = events.firstIndex(where: { $0.id == event.id }) else {
+            addEvent(event)
+            return
+        }
+        events[index] = event
+        persist()
+    }
+
+    public func deleteEvent(id: String) {
+        events.removeAll { $0.id == id }
+        if inspectingOccurrence?.event.id == id {
+            inspectingOccurrence = nil
+        }
+        if editingEvent?.id == id {
+            editingEvent = nil
+        }
+        persist()
+    }
+
+    // MARK: - Calendar CRUD API
+
+    public func addCalendar(_ calendarItem: CalendarItem) {
+        calendars.append(calendarItem)
+        persist()
+    }
+
+    public func updateCalendar(_ calendarItem: CalendarItem) {
+        guard let index = calendars.firstIndex(where: { $0.id == calendarItem.id }) else {
+            addCalendar(calendarItem)
+            return
+        }
+        calendars[index] = calendarItem
+        persist()
+    }
+
+    public func deleteCalendar(id: String) {
+        calendars.removeAll { $0.id == id }
+        events.removeAll { $0.calendarId == id }
+        if editingCalendar?.id == id {
+            editingCalendar = nil
+        }
+        persist()
+    }
+
+    public func toggleCalendarVisibility(id: String) {
+        guard let index = calendars.firstIndex(where: { $0.id == id }) else { return }
+        calendars[index].isVisible.toggle()
+        persist()
+    }
+
+    // MARK: - iCal File Import & Subscriptions
+
+    /// Reads and parses a local `.ics` file for preview before committing to the store.
+    public func previewICalFile(at url: URL) throws -> ParsedICalendar {
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        let defaultTarget = localCalendars.first?.id ?? calendars.first?.id ?? "work"
+        return try icalParser.parse(data: data, defaultCalendarId: defaultTarget, isReadOnly: false)
+    }
+
+    /// Commits a previously parsed `.ics` calendar into either an existing calendar or a newly created one.
+    /// Deduplicates events by `uid` within the destination calendar and returns the number of imported events.
+    @discardableResult
+    public func commitImport(
+        _ parsed: ParsedICalendar,
+        targetCalendarId: String?,
+        newCalendarName: String?,
+        newCalendarHexColor: String?
+    ) -> Int {
+        let destinationId: String
+
+        if let trimmedName = newCalendarName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedName.isEmpty {
+            let colorHex = newCalendarHexColor ?? CalendarItem.colorPalette.first?.hex ?? "#0A84FF"
+            let created = CalendarItem(name: trimmedName, hexColor: colorHex, isVisible: true)
+            calendars.append(created)
+            destinationId = created.id
+        } else if let targetCalendarId, calendars.contains(where: { $0.id == targetCalendarId }) {
+            destinationId = targetCalendarId
+        } else if let fallback = localCalendars.first?.id ?? calendars.first?.id {
+            destinationId = fallback
+        } else {
+            let created = CalendarItem(
+                name: parsed.calendarName ?? "Imported Calendar",
+                hexColor: newCalendarHexColor ?? "#0A84FF",
+                isVisible: true
+            )
+            calendars.append(created)
+            destinationId = created.id
+        }
+
+        var importedCount = 0
+        for var event in parsed.events {
+            event.calendarId = destinationId
+            event.isReadOnly = false
+
+            if let existingIndex = events.firstIndex(where: { $0.calendarId == destinationId && $0.uid == event.uid }) {
+                event.id = events[existingIndex].id
+                events[existingIndex] = event
+            } else {
+                events.append(event)
+            }
+            importedCount += 1
+        }
+
+        pendingImport = nil
+        persist()
+        return importedCount
+    }
+
+    /// Subscribes to a remote iCal URL, performs an initial sync, and adds the read-only calendar and its events.
+    public func subscribeToCalendar(
+        urlString: String,
+        name: String?,
+        hexColor: String,
+        refreshInterval: CalendarRefreshInterval
+    ) async throws {
+        let normalizedURL = try SubscriptionService.normalizedURL(from: urlString)
+        let newCalendarId = UUID().uuidString
+
+        syncingCalendarIds.insert(newCalendarId)
+        defer { syncingCalendarIds.remove(newCalendarId) }
+
+        let parsed = try await subscriptionService.fetchCalendar(
+            from: normalizedURL.absoluteString,
+            calendarId: newCalendarId
+        )
+
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName: String
+        if !trimmedName.isEmpty {
+            resolvedName = trimmedName
+        } else if let parsedName = parsed.calendarName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !parsedName.isEmpty {
+            resolvedName = parsedName
+        } else {
+            resolvedName = normalizedURL.host ?? "Subscribed Calendar"
+        }
+
+        let item = CalendarItem(
+            id: newCalendarId,
+            name: resolvedName,
+            hexColor: hexColor,
+            isVisible: true,
+            subscriptionURL: normalizedURL.absoluteString,
+            refreshInterval: refreshInterval,
+            lastSyncedAt: Date(),
+            lastSyncError: nil
+        )
+
+        calendars.append(item)
+        events.append(contentsOf: parsed.events)
+        lastErrorMessage = nil
+        persist()
+    }
+
+    /// Refreshes a single subscribed calendar by downloading its latest `.ics` feed and replacing its events.
+    public func refreshSubscription(calendarId: String) async {
+        guard let calendarIndex = calendars.firstIndex(where: { $0.id == calendarId }),
+              let rawURL = calendars[calendarIndex].subscriptionURL,
+              !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+
+        guard !syncingCalendarIds.contains(calendarId) else { return }
+        syncingCalendarIds.insert(calendarId)
+        defer { syncingCalendarIds.remove(calendarId) }
+
+        do {
+            let parsed = try await subscriptionService.fetchCalendar(from: rawURL, calendarId: calendarId)
+
+            // Re-fetch index in case calendars mutated while awaiting network response.
+            guard let updatedIndex = calendars.firstIndex(where: { $0.id == calendarId }) else {
+                return
+            }
+
+            events.removeAll { $0.calendarId == calendarId }
+            events.append(contentsOf: parsed.events)
+            calendars[updatedIndex].lastSyncedAt = Date()
+            calendars[updatedIndex].lastSyncError = nil
+            persist()
+        } catch {
+            if let updatedIndex = calendars.firstIndex(where: { $0.id == calendarId }) {
+                calendars[updatedIndex].lastSyncError = error.localizedDescription
+            }
+            lastErrorMessage = error.localizedDescription
+            persist()
+        }
+    }
+
+    /// Refreshes all subscribed calendars.
+    public func refreshAllSubscriptions() async {
+        let subscribedIds = subscribedCalendars.map(\.id)
+        for calendarId in subscribedIds {
+            await refreshSubscription(calendarId: calendarId)
+        }
+    }
+
+    /// Starts a periodic background loop that refreshes subscribed calendars whose refresh interval has elapsed.
+    public func startBackgroundRefreshLoop() {
+        stopBackgroundRefreshLoop()
+
+        backgroundRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch {
+                    break
+                }
+                guard let self, !Task.isCancelled else { break }
+                await self.refreshDueSubscriptions()
+            }
+        }
+    }
+
+    /// Cancels the periodic subscription refresh loop.
+    public func stopBackgroundRefreshLoop() {
+        backgroundRefreshTask?.cancel()
+        backgroundRefreshTask = nil
+    }
+
+    // MARK: - Navigation & Zoom API
+
+    public func goToToday() {
+        let today = calendar.startOfDay(for: Date())
+        selectedDate = today
+        displayedDate = today
+    }
+
+    public func navigatePeriod(by delta: Int) {
+        let cal = calendar
+        let component: Calendar.Component
+        switch viewMode {
+        case .day:
+            component = .day
+        case .week:
+            component = .weekOfYear
+        case .month:
+            component = .month
+        case .year:
+            component = .year
+        }
+
+        if let nextDate = cal.date(byAdding: component, value: delta, to: displayedDate) {
+            displayedDate = cal.startOfDay(for: nextDate)
+            if viewMode == .day {
+                selectedDate = displayedDate
+            }
+        }
+    }
+
+    public func selectDate(_ date: Date, switchTo mode: CalendarViewMode? = nil) {
+        let normalized = calendar.startOfDay(for: date)
+        selectedDate = normalized
+        displayedDate = normalized
+        if let mode {
+            viewMode = mode
+        }
+    }
+
+    public func presentNewEventSheet(initialDate: Date? = nil) {
+        newEventInitialDate = initialDate ?? selectedDate
+        editingEvent = nil
+        isPresentingNewEventSheet = true
+    }
+
+    public func zoomIn() {
+        setZoom(zoomLevel + AppPreferences.zoomStep)
+    }
+
+    public func zoomOut() {
+        setZoom(zoomLevel - AppPreferences.zoomStep)
+    }
+
+    public func resetZoom() {
+        setZoom(AppPreferences.defaultZoom)
+    }
+
+    public func setZoom(_ value: Double) {
+        zoomLevel = AppPreferences.clampedZoom(value)
+    }
+
+    // MARK: - Internal Helpers
+
+    private func refreshDueSubscriptions() async {
+        let now = Date()
+        let dueIds = subscribedCalendars.compactMap { item -> String? in
+            guard let interval = item.refreshInterval.timeInterval else { return nil }
+            if let lastSyncedAt = item.lastSyncedAt {
+                return now.timeIntervalSince(lastSyncedAt) >= interval ? item.id : nil
+            }
+            return item.id
+        }
+
+        for id in dueIds {
+            await refreshSubscription(calendarId: id)
+        }
+    }
+
+    private func sortOccurrences(_ list: [EventOccurrence]) -> [EventOccurrence] {
+        list.sorted { lhs, rhs in
+            let lhsDay = calendar.startOfDay(for: lhs.startDate)
+            let rhsDay = calendar.startOfDay(for: rhs.startDate)
+            if lhsDay != rhsDay {
+                return lhsDay < rhsDay
+            }
+            if lhs.isAllDay != rhs.isAllDay {
+                return lhs.isAllDay && !rhs.isAllDay
+            }
+            if lhs.startDate != rhs.startDate {
+                return lhs.startDate < rhs.startDate
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    private func persist() {
+        let snapshot = CalendarStoreSnapshot(calendars: calendars, events: events)
+        do {
+            try persistence.save(snapshot)
+        } catch {
+            lastErrorMessage = "Could not save calendar data: \(error.localizedDescription)"
+        }
+    }
+
+    private func loadInitialState(seedSampleDataIfEmpty: Bool) {
+        do {
+            if let snapshot = try persistence.load() {
+                calendars = snapshot.calendars.isEmpty ? CalendarItem.defaults : snapshot.calendars
+                events = snapshot.events
+                return
+            }
+        } catch {
+            lastErrorMessage = "Could not load saved calendar data: \(error.localizedDescription)"
+        }
+
+        calendars = CalendarItem.defaults
+        if seedSampleDataIfEmpty {
+            events = Self.makeSampleEvents(referenceDate: Date(), calendar: calendar)
+            persist()
+        } else {
+            events = []
+        }
+    }
+
+    private static func makeSampleEvents(referenceDate: Date, calendar: Calendar) -> [CalendarEvent] {
+        let today = calendar.startOfDay(for: referenceDate)
+
+        func date(dayOffset: Int, hour: Int, minute: Int = 0) -> Date {
+            let shifted = calendar.date(byAdding: .day, value: dayOffset, to: today) ?? today
+            return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: shifted) ?? shifted
+        }
+
+        func endOfDay(dayOffset: Int) -> Date {
+            let shifted = calendar.date(byAdding: .day, value: dayOffset, to: today) ?? today
+            return calendar.date(bySettingHour: 23, minute: 59, second: 59, of: shifted) ?? shifted
+        }
+
+        let mondayOfWeek = BilingualDateFormatter.weekDates(containing: today, calendar: calendar).first ?? today
+        let standupStart = calendar.date(bySettingHour: 9, minute: 30, second: 0, of: mondayOfWeek) ?? mondayOfWeek
+        let standupEnd = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: mondayOfWeek) ?? mondayOfWeek
+
+        return [
+            CalendarEvent(
+                title: "Team Standup",
+                startDate: standupStart,
+                endDate: standupEnd,
+                location: "Zoom",
+                notes: "Daily engineering sync and blockers check-in.",
+                calendarId: "work",
+                recurrenceRule: RecurrenceRule(
+                    frequency: .weekly,
+                    interval: 1,
+                    byDay: [
+                        ByDayRule(weekday: .monday),
+                        ByDayRule(weekday: .wednesday),
+                        ByDayRule(weekday: .friday)
+                    ]
+                )
+            ),
+            CalendarEvent(
+                title: "Design Review",
+                startDate: date(dayOffset: 0, hour: 11, minute: 0),
+                endDate: date(dayOffset: 0, hour: 12, minute: 15),
+                location: "Studio Room B",
+                notes: "Review calendar typography, bilingual headers, and dark mode contrast.",
+                calendarId: "work"
+            ),
+            CalendarEvent(
+                title: "Evening Run",
+                startDate: date(dayOffset: 0, hour: 18, minute: 0),
+                endDate: date(dayOffset: 0, hour: 19, minute: 0),
+                location: "City Park Loop",
+                notes: "Easy 8 km recovery run.",
+                calendarId: "personal"
+            ),
+            CalendarEvent(
+                title: "Family Dinner",
+                startDate: date(dayOffset: 1, hour: 19, minute: 0),
+                endDate: date(dayOffset: 1, hour: 21, minute: 30),
+                location: "Home",
+                notes: "Weekend catch-up with family.",
+                calendarId: "family"
+            ),
+            CalendarEvent(
+                title: "Sprint Planning Deadline",
+                startDate: date(dayOffset: 2, hour: 0, minute: 0),
+                endDate: endOfDay(dayOffset: 2),
+                isAllDay: true,
+                notes: "Finalize roadmap milestones and release scope.",
+                calendarId: "important"
+            ),
+            CalendarEvent(
+                title: "Anna's Birthday",
+                startDate: date(dayOffset: 4, hour: 0, minute: 0),
+                endDate: endOfDay(dayOffset: 4),
+                isAllDay: true,
+                notes: "Pick up flowers and birthday card.",
+                calendarId: "birthdays",
+                recurrenceRule: RecurrenceRule(frequency: .yearly, interval: 1)
+            )
+        ]
+    }
+}

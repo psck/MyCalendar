@@ -1,0 +1,600 @@
+import AppKit
+import SwiftUI
+
+/// Native macOS Calendar Week view with 7 Monday–Sunday columns, bilingual week title,
+/// sticky All-Day strip, zoom-scaled 24-hour timeline, current-time indicator, and side-by-side overlap layout.
+public struct WeekView: View {
+    private let store: CalendarStore
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var activePopoverKey: String?
+    @State private var didPerformInitialScroll = false
+
+    private let gutterWidth: CGFloat = 58.0
+
+    public init(store: CalendarStore) {
+        self.store = store
+    }
+
+    public var body: some View {
+        let cal = store.calendar
+        let weekDays = BilingualDateFormatter.weekDates(containing: store.displayedDate, calendar: cal)
+        let zoom = store.zoomLevel
+        let hourHeight = max(32.0, 56.0 * zoom)
+        let dayData = computeWeekData(for: weekDays, calendar: cal)
+        let hasAnyAllDay = weekDays.contains { !(dayData.allDay[$0] ?? []).isEmpty }
+
+        VStack(spacing: 0) {
+            // Bilingual Week Header
+            weekTitleHeader(calendar: cal, zoom: zoom)
+
+            // 7-Column Weekday + Date Badge Bar
+            dayColumnHeaders(weekDays: weekDays, calendar: cal)
+
+            Divider()
+
+            // Sticky All-Day Strip
+            if hasAnyAllDay {
+                allDayStrip(weekDays: weekDays, allDayByDay: dayData.allDay, zoom: zoom, calendar: cal)
+                Divider()
+            }
+
+            // Scrollable 24-Hour Timeline
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical) {
+                    timelineBody(
+                        weekDays: weekDays,
+                        timedByDay: dayData.timed,
+                        hourHeight: hourHeight,
+                        zoom: zoom,
+                        calendar: cal
+                    )
+                }
+                .onAppear {
+                    guard !didPerformInitialScroll else { return }
+                    didPerformInitialScroll = true
+                    let targetHour = initialScrollHour(weekDays: weekDays, calendar: cal)
+                    DispatchQueue.main.async {
+                        scrollProxy.scrollTo("week-hour-\(targetHour)", anchor: .top)
+                    }
+                }
+            }
+        }
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    // MARK: - Header & Column Badges
+
+    @ViewBuilder
+    private func weekTitleHeader(calendar: Calendar, zoom: Double) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(BilingualDateFormatter.bilingualWeekTitle(containing: store.displayedDate, calendar: calendar))
+                .font(.system(size: max(15, min(24, 19 * zoom)), weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func dayColumnHeaders(weekDays: [Date], calendar: Calendar) -> some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .frame(width: gutterWidth)
+
+            ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
+                let isToday = calendar.isDateInToday(day)
+                let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
+                let isWeekend = index >= 5
+                let dayNum = calendar.component(.day, from: day)
+                let weekdayAbbr = BilingualDateFormatter.weekdayAbbreviation(for: day, calendar: calendar)
+
+                VStack(spacing: 4) {
+                    Text(weekdayAbbr)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isToday ? Color.red : (isWeekend ? Color.secondary.opacity(0.8) : Color.secondary))
+                        .tracking(0.4)
+
+                    ZStack {
+                        if isToday {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 26, height: 26)
+                        } else if isSelected {
+                            Circle()
+                                .fill(Color.accentColor.opacity(0.18))
+                                .frame(width: 26, height: 26)
+                            Circle()
+                                .strokeBorder(Color.accentColor, lineWidth: 1.25)
+                                .frame(width: 26, height: 26)
+                        }
+
+                        Text("\(dayNum)")
+                            .font(.system(size: 13.5, weight: (isToday || isSelected) ? .bold : .medium))
+                            .foregroundStyle(isToday ? .white : (isSelected ? Color.accentColor : .primary))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(isWeekend ? weekendTint : Color.clear)
+                .contentShape(Rectangle())
+                .highPriorityGesture(
+                    TapGesture(count: 2).onEnded {
+                        store.selectDate(day, switchTo: .day)
+                    }
+                )
+                .onTapGesture(count: 1) {
+                    store.selectedDate = day
+                }
+            }
+        }
+    }
+
+    // MARK: - Sticky All-Day Strip
+
+    @ViewBuilder
+    private func allDayStrip(
+        weekDays: [Date],
+        allDayByDay: [Date: [EventOccurrence]],
+        zoom: Double,
+        calendar: Calendar
+    ) -> some View {
+        let maxCount = weekDays.map { (allDayByDay[$0] ?? []).count }.max() ?? 1
+        let pillHeight = max(18.0, 20.0 * min(zoom, 1.4))
+        let stripHeight = min(88.0, CGFloat(maxCount) * (pillHeight + 3.0) + 8.0)
+
+        HStack(alignment: .top, spacing: 0) {
+            Text("all-day")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: gutterWidth, alignment: .trailing)
+                .padding(.trailing, 8)
+                .padding(.top, 6)
+
+            ScrollView(.vertical) {
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
+                        let items = allDayByDay[day] ?? []
+                        let isWeekend = index >= 5
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(items) { occurrence in
+                                allDayPill(occurrence: occurrence, day: day, pillHeight: pillHeight, zoom: zoom)
+                            }
+                        }
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: stripHeight, alignment: .topLeading)
+                        .background(isWeekend ? weekendTint : Color.clear)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(Color(NSColor.separatorColor).opacity(0.55))
+                                .frame(width: 0.5)
+                        }
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(
+                            TapGesture(count: 2).onEnded {
+                                openNewEvent(on: day, hour: 9, calendar: calendar)
+                            }
+                        )
+                    }
+                }
+            }
+            .frame(height: stripHeight)
+        }
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.35))
+    }
+
+    @ViewBuilder
+    private func allDayPill(
+        occurrence: EventOccurrence,
+        day: Date,
+        pillHeight: CGFloat,
+        zoom: Double
+    ) -> some View {
+        let calColor = store.color(forCalendarId: occurrence.calendarId)
+        let key = "allday_\(occurrence.id)_\(Int(day.timeIntervalSince1970))"
+
+        HStack(spacing: 4) {
+            Text(occurrence.title)
+                .font(.system(size: max(10, min(14, 11 * zoom)), weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, minHeight: pillHeight, maxHeight: pillHeight, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(calColor.opacity(colorScheme == .dark ? 0.80 : 0.88))
+        )
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            TapGesture(count: 2).onEnded {
+                activePopoverKey = nil
+                if !occurrence.isReadOnly {
+                    store.editingEvent = occurrence.event
+                }
+            }
+        )
+        .onTapGesture(count: 1) {
+            store.selectedDate = day
+            activePopoverKey = key
+        }
+        .popover(
+            isPresented: Binding(
+                get: { activePopoverKey == key },
+                set: { presented in
+                    if !presented && activePopoverKey == key {
+                        activePopoverKey = nil
+                    }
+                }
+            ),
+            arrowEdge: .bottom
+        ) {
+            EventDetailPopover(store: store, occurrence: occurrence, onDismiss: {
+                activePopoverKey = nil
+            })
+        }
+    }
+
+    // MARK: - 24-Hour Timeline
+
+    @ViewBuilder
+    private func timelineBody(
+        weekDays: [Date],
+        timedByDay: [Date: [EventOccurrence]],
+        hourHeight: CGFloat,
+        zoom: Double,
+        calendar: Calendar
+    ) -> some View {
+        let totalHeight = hourHeight * 24.0
+        let todayIndex = weekDays.firstIndex { calendar.isDateInToday($0) }
+
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            let nowMinutes = currentMinutesOfDay(for: now, calendar: calendar)
+            let nowY = CGFloat(nowMinutes / 60.0) * hourHeight
+
+            ZStack(alignment: .topLeading) {
+                HStack(alignment: .top, spacing: 0) {
+                    // Left Hour Labels + Scroll Anchors
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 0) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Color.clear
+                                    .frame(width: gutterWidth, height: hourHeight)
+                                    .id("week-hour-\(hour)")
+                            }
+                        }
+
+                        ForEach(1..<24, id: \.self) { hour in
+                            Text(BilingualDateFormatter.hourLabel(for: hour))
+                                .font(.system(size: max(9.5, min(12.5, 10.5 * zoom)), weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .padding(.trailing, 8)
+                                .offset(y: CGFloat(hour) * hourHeight - 7)
+                        }
+
+                        if todayIndex != nil {
+                            Text(BilingualDateFormatter.timeString(for: now))
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule().fill(Color.red)
+                                )
+                                .padding(.trailing, 4)
+                                .offset(y: max(0, min(totalHeight - 14, nowY - 7)))
+                        }
+                    }
+                    .frame(width: gutterWidth, height: totalHeight)
+
+                    // 7 Day Columns
+                    HStack(spacing: 0) {
+                        ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
+                            let isWeekend = index >= 5
+                            let isToday = (index == todayIndex)
+                            let layouts = TimelineLayoutHelper.layout(
+                                occurrences: timedByDay[day] ?? [],
+                                on: day,
+                                calendar: calendar
+                            )
+
+                            dayColumn(
+                                day: day,
+                                layouts: layouts,
+                                hourHeight: hourHeight,
+                                totalHeight: totalHeight,
+                                zoom: zoom,
+                                isWeekend: isWeekend,
+                                isToday: isToday,
+                                nowY: isToday ? nowY : nil,
+                                calendar: calendar
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(height: totalHeight)
+                }
+            }
+            .frame(height: totalHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func dayColumn(
+        day: Date,
+        layouts: [TimelineEventLayout],
+        hourHeight: CGFloat,
+        totalHeight: CGFloat,
+        zoom: Double,
+        isWeekend: Bool,
+        isToday: Bool,
+        nowY: CGFloat?,
+        calendar: Calendar
+    ) -> some View {
+        ZStack(alignment: .topLeading) {
+            // Background Tint
+            if isToday {
+                Color.accentColor.opacity(colorScheme == .dark ? 0.05 : 0.03)
+            } else if isWeekend {
+                weekendTint
+            }
+
+            // 24 Interactive Hour Slots
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    ZStack(alignment: .top) {
+                        Rectangle()
+                            .fill(Color(NSColor.separatorColor).opacity(0.55))
+                            .frame(height: 0.5)
+
+                        Rectangle()
+                            .fill(Color(NSColor.separatorColor).opacity(0.22))
+                            .frame(height: 0.5)
+                            .offset(y: hourHeight * 0.5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: hourHeight, alignment: .top)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        TapGesture(count: 2).onEnded {
+                            openNewEvent(on: day, hour: hour, calendar: calendar)
+                        }
+                    )
+                    .onTapGesture(count: 1) {
+                        store.selectedDate = day
+                    }
+                }
+            }
+
+            // Positioned Timed Event Cards
+            GeometryReader { columnGeo in
+                let columnWidth = columnGeo.size.width
+                let horizontalGap: CGFloat = 2.0
+
+                ForEach(layouts) { item in
+                    let totalCols = CGFloat(max(1, item.totalColumns))
+                    let cardWidth = max(16.0, (columnWidth - horizontalGap * (totalCols + 1)) / totalCols)
+                    let xOffset = horizontalGap + CGFloat(item.column) * (cardWidth + horizontalGap)
+                    let yOffset = CGFloat(item.startMinutes / 60.0) * hourHeight
+                    let cardHeight = max(18.0, CGFloat(item.durationMinutes / 60.0) * hourHeight - 1.5)
+
+                    timedEventCard(
+                        item: item,
+                        day: day,
+                        cardHeight: cardHeight,
+                        zoom: zoom
+                    )
+                    .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
+                    .offset(x: xOffset, y: yOffset)
+                }
+            }
+
+            // Red Current-Time Indicator Line on Today's Column
+            if let nowY {
+                HStack(spacing: 0) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 7.5, height: 7.5)
+                        .offset(x: -3.75)
+
+                    Rectangle()
+                        .fill(Color.red)
+                        .frame(height: 1.5)
+                }
+                .offset(y: max(0, min(totalHeight - 2, nowY - 3.75)))
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(height: totalHeight)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Color(NSColor.separatorColor).opacity(0.55))
+                .frame(width: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private func timedEventCard(
+        item: TimelineEventLayout,
+        day: Date,
+        cardHeight: CGFloat,
+        zoom: Double
+    ) -> some View {
+        let occurrence = item.occurrence
+        let calColor = store.color(forCalendarId: occurrence.calendarId)
+        let titleSize = max(10.0, min(14.5, 11.5 * zoom))
+        let detailSize = max(9.0, min(12.5, 10.0 * zoom))
+        let key = "timed_\(occurrence.id)_\(Int(day.timeIntervalSince1970))"
+
+        HStack(spacing: 0) {
+            Rectangle()
+                .fill(calColor)
+                .frame(width: 3)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 3) {
+                    Text(occurrence.title)
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(cardHeight > 44 ? 2 : 1)
+
+                    Spacer(minLength: 0)
+
+                    if occurrence.isRecurringInstance && cardHeight >= 24 {
+                        Image(systemName: "repeat")
+                            .font(.system(size: max(8.5, detailSize - 1)))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if cardHeight >= 32 {
+                    Text(
+                        BilingualDateFormatter.timeRangeString(
+                            start: occurrence.startDate,
+                            end: occurrence.endDate,
+                            isAllDay: false
+                        )
+                    )
+                    .font(.system(size: detailSize).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                if cardHeight >= 52 && !occurrence.location.isEmpty {
+                    HStack(spacing: 2) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: max(8.5, detailSize - 1)))
+                        Text(occurrence.location)
+                            .font(.system(size: detailSize))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, cardHeight < 24 ? 1.5 : 3.5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(calColor.opacity(colorScheme == .dark ? 0.28 : 0.16))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(
+                    calColor.opacity(activePopoverKey == key ? 0.95 : 0.45),
+                    lineWidth: activePopoverKey == key ? 1.5 : 0.75
+                )
+        )
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            TapGesture(count: 2).onEnded {
+                activePopoverKey = nil
+                if !occurrence.isReadOnly {
+                    store.editingEvent = occurrence.event
+                }
+            }
+        )
+        .onTapGesture(count: 1) {
+            store.selectedDate = day
+            activePopoverKey = key
+        }
+        .popover(
+            isPresented: Binding(
+                get: { activePopoverKey == key },
+                set: { presented in
+                    if !presented && activePopoverKey == key {
+                        activePopoverKey = nil
+                    }
+                }
+            ),
+            arrowEdge: .trailing
+        ) {
+            EventDetailPopover(store: store, occurrence: occurrence, onDismiss: {
+                activePopoverKey = nil
+            })
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var weekendTint: Color {
+        colorScheme == .dark ? Color.white.opacity(0.03) : Color.black.opacity(0.022)
+    }
+
+    private func openNewEvent(on day: Date, hour: Int, calendar: Calendar) {
+        store.selectedDate = day
+        let initialDate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
+        store.newEventInitialDate = initialDate
+        store.editingEvent = nil
+        store.isPresentingNewEventSheet = true
+    }
+
+    private func currentMinutesOfDay(for date: Date, calendar: Calendar) -> Double {
+        let comps = calendar.dateComponents([.hour, .minute], from: date)
+        return Double((comps.hour ?? 0) * 60 + (comps.minute ?? 0))
+    }
+
+    private func initialScrollHour(weekDays: [Date], calendar: Calendar) -> Int {
+        if weekDays.contains(where: { calendar.isDateInToday($0) }) {
+            let currentHour = calendar.component(.hour, from: Date())
+            if currentHour >= 7 && currentHour <= 20 {
+                return max(0, min(currentHour - 1, 16))
+            }
+        }
+        return 7
+    }
+
+    private func computeWeekData(
+        for weekDays: [Date],
+        calendar: Calendar
+    ) -> (allDay: [Date: [EventOccurrence]], timed: [Date: [EventOccurrence]]) {
+        guard let firstDay = weekDays.first,
+              let lastDay = weekDays.last,
+              let weekEnd = calendar.date(byAdding: .day, value: 1, to: lastDay) else {
+            return ([:], [:])
+        }
+
+        let occurrences = store.occurrences(in: DateInterval(start: firstDay, end: weekEnd))
+        var allDay: [Date: [EventOccurrence]] = [:]
+        var timed: [Date: [EventOccurrence]] = [:]
+
+        for occurrence in occurrences {
+            let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
+            var cursor = startDay
+
+            if occurrence.endDate <= occurrence.startDate {
+                if cursor < weekEnd {
+                    if occurrence.isAllDay {
+                        allDay[cursor, default: []].append(occurrence)
+                    } else {
+                        timed[cursor, default: []].append(occurrence)
+                    }
+                }
+                continue
+            }
+
+            while cursor < weekEnd && cursor < occurrence.endDate {
+                if occurrence.isAllDay {
+                    allDay[cursor, default: []].append(occurrence)
+                } else {
+                    timed[cursor, default: []].append(occurrence)
+                }
+                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+                cursor = nextDay
+            }
+        }
+
+        return (allDay, timed)
+    }
+}

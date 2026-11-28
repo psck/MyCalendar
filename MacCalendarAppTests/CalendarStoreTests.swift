@@ -1,0 +1,416 @@
+import Foundation
+import Testing
+@testable import MacCalendarApp
+
+private actor MockFeedProvider {
+    private var payload: String
+
+    init(payload: String) {
+        self.payload = payload
+    }
+
+    func setPayload(_ newPayload: String) {
+        payload = newPayload
+    }
+
+    func currentData() -> Data {
+        Data(payload.utf8)
+    }
+}
+
+@Suite("CalendarStore Tests")
+@MainActor
+struct CalendarStoreTests {
+    @MainActor
+    private struct IsolatedEnvironment {
+        let tempDir: URL
+        let fileURL: URL
+        let suiteName: String
+        let userDefaults: UserDefaults
+
+        init() {
+            let id = UUID().uuidString
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MacCalendarAppTests-\(id)", isDirectory: true)
+            self.tempDir = dir
+            self.fileURL = dir.appendingPathComponent("calendar-store.json", isDirectory: false)
+            self.suiteName = "MacCalendarAppTests.\(id)"
+            self.userDefaults = UserDefaults(suiteName: suiteName)!
+        }
+
+        func makeStore(subscriptionService: SubscriptionService = SubscriptionService()) -> CalendarStore {
+            CalendarStore(
+                persistence: PersistenceManager(fileURL: fileURL),
+                subscriptionService: subscriptionService,
+                userDefaults: userDefaults,
+                seedSampleDataIfEmpty: false
+            )
+        }
+
+        func cleanup() {
+            userDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+    }
+
+    private func makeLocalDate(year: Int, month: Int, day: Int, hour: Int, minute: Int = 0) -> Date {
+        let cal = BilingualDateFormatter.makeMondayFirstCalendar()
+        return cal.date(
+            from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute)
+        )!
+    }
+
+    @Test("Event CRUD persists and reloads cleanly across CalendarStore instances")
+    func eventCRUDAndPersistenceRoundTrip() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        #expect(store.events.isEmpty)
+
+        var event = CalendarEvent(
+            id: "evt-1",
+            uid: "uid-evt-1",
+            title: "Architecture Sync",
+            startDate: makeLocalDate(year: 2026, month: 11, day: 18, hour: 10),
+            endDate: makeLocalDate(year: 2026, month: 11, day: 18, hour: 11),
+            location: "Room 401",
+            notes: "Initial notes",
+            calendarId: "work"
+        )
+        store.addEvent(event)
+        #expect(store.events.count == 1)
+
+        // Update event
+        event.title = "Architecture Sync (Updated)"
+        event.location = "Room 502"
+        event.notes = "Updated notes"
+        store.updateEvent(event)
+        #expect(store.events.count == 1)
+        #expect(store.events.first?.title == "Architecture Sync (Updated)")
+
+        // Reload from the exact same persistence fileURL
+        let reloadedStore = env.makeStore()
+        #expect(reloadedStore.events.count == 1)
+        let persisted = try #require(reloadedStore.events.first)
+        #expect(persisted.id == "evt-1")
+        #expect(persisted.title == "Architecture Sync (Updated)")
+        #expect(persisted.location == "Room 502")
+        #expect(persisted.notes == "Updated notes")
+
+        // Delete event and verify deletion persists on reload
+        reloadedStore.deleteEvent(id: "evt-1")
+        #expect(reloadedStore.events.isEmpty)
+
+        let afterDeleteStore = env.makeStore()
+        #expect(afterDeleteStore.events.isEmpty)
+    }
+
+    @Test("Calendar visibility toggles filter returned occurrences")
+    func calendarVisibilityFiltering() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        let day = makeLocalDate(year: 2026, month: 11, day: 19, hour: 0)
+
+        store.addEvent(
+            CalendarEvent(
+                title: "Work Meeting",
+                startDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 10),
+                endDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 11),
+                calendarId: "work"
+            )
+        )
+        store.addEvent(
+            CalendarEvent(
+                title: "Personal Errand",
+                startDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 14),
+                endDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 15),
+                calendarId: "personal"
+            )
+        )
+
+        #expect(store.occurrences(on: day).count == 2)
+
+        store.toggleCalendarVisibility(id: "work")
+        let visibleAfterHide = store.occurrences(on: day)
+        #expect(visibleAfterHide.count == 1)
+        #expect(visibleAfterHide.first?.title == "Personal Errand")
+
+        store.toggleCalendarVisibility(id: "work")
+        #expect(store.occurrences(on: day).count == 2)
+    }
+
+    @Test("commitImport creates a new calendar and deduplicates by UID when merging into an existing calendar")
+    func commitImportNewCalendarAndUIDDeduplication() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        let start1 = makeLocalDate(year: 2026, month: 11, day: 20, hour: 9)
+        let end1 = makeLocalDate(year: 2026, month: 11, day: 20, hour: 10)
+        let start2 = makeLocalDate(year: 2026, month: 11, day: 21, hour: 11)
+        let end2 = makeLocalDate(year: 2026, month: 11, day: 21, hour: 12)
+
+        // 1. Import into a brand new calendar
+        let firstImport = ParsedICalendar(
+            calendarName: "Team Milestones",
+            events: [
+                CalendarEvent(uid: "uid-new-1", title: "Alpha Release", startDate: start1, endDate: end1, isReadOnly: true)
+            ]
+        )
+        let createdCount = store.commitImport(
+            firstImport,
+            targetCalendarId: nil,
+            newCalendarName: "Imported Releases",
+            newCalendarHexColor: "#FF9F0A"
+        )
+        #expect(createdCount == 1)
+        let createdCal = try #require(store.calendars.first { $0.name == "Imported Releases" })
+        #expect(createdCal.hexColor == "#FF9F0A")
+        let importedEvent = try #require(store.events.first { $0.uid == "uid-new-1" })
+        #expect(importedEvent.calendarId == createdCal.id)
+        #expect(importedEvent.isReadOnly == false)
+
+        // 2. Merge into existing "work" calendar and re-import same UID to verify deduplication
+        let batchA = ParsedICalendar(
+            events: [
+                CalendarEvent(uid: "shared-uid-1", title: "Original Title", startDate: start1, endDate: end1),
+                CalendarEvent(uid: "shared-uid-2", title: "Second Event", startDate: start2, endDate: end2)
+            ]
+        )
+        let countA = store.commitImport(
+            batchA,
+            targetCalendarId: "work",
+            newCalendarName: nil,
+            newCalendarHexColor: nil
+        )
+        #expect(countA == 2)
+        let originalId = try #require(store.events.first { $0.calendarId == "work" && $0.uid == "shared-uid-1" }?.id)
+
+        let batchB = ParsedICalendar(
+            events: [
+                CalendarEvent(uid: "shared-uid-1", title: "Updated Title", startDate: start1, endDate: end1),
+                CalendarEvent(uid: "shared-uid-3", title: "Third Event", startDate: start2, endDate: end2)
+            ]
+        )
+        let countB = store.commitImport(
+            batchB,
+            targetCalendarId: "work",
+            newCalendarName: nil,
+            newCalendarHexColor: nil
+        )
+        #expect(countB == 2)
+
+        let workEvents = store.events.filter { $0.calendarId == "work" }
+        #expect(workEvents.count == 3)
+        let updated = try #require(workEvents.first { $0.uid == "shared-uid-1" })
+        #expect(updated.title == "Updated Title")
+        #expect(updated.id == originalId)
+    }
+
+    @Test("SubscriptionService.normalizedURL rewrites webcal:// to https:// and rejects unsupported schemes")
+    func subscriptionURLNormalization() throws {
+        let webcal = try SubscriptionService.normalizedURL(from: "  webcal://example.com/holidays.ics  ")
+        #expect(webcal.absoluteString == "https://example.com/holidays.ics")
+
+        let webcals = try SubscriptionService.normalizedURL(from: "webcals://calendar.example.org/feed.ics")
+        #expect(webcals.absoluteString == "https://calendar.example.org/feed.ics")
+
+        let https = try SubscriptionService.normalizedURL(from: "https://example.com/work.ics")
+        #expect(https.absoluteString == "https://example.com/work.ics")
+
+        let fileErr = #expect(throws: SubscriptionError.self) {
+            try SubscriptionService.normalizedURL(from: "file:///etc/passwd")
+        }
+        if case .unsupportedScheme = fileErr {
+            // Expected
+        } else {
+            Issue.record("Expected unsupportedScheme for file://, got \(String(describing: fileErr))")
+        }
+
+        let ftpErr = #expect(throws: SubscriptionError.self) {
+            try SubscriptionService.normalizedURL(from: "ftp://example.com/cal.ics")
+        }
+        if case .unsupportedScheme = ftpErr {
+            // Expected
+        } else {
+            Issue.record("Expected unsupportedScheme for ftp://, got \(String(describing: ftpErr))")
+        }
+
+        let emptyErr = #expect(throws: SubscriptionError.self) {
+            try SubscriptionService.normalizedURL(from: "   ")
+        }
+        if case .invalidURL = emptyErr {
+            // Expected
+        } else {
+            Issue.record("Expected invalidURL for blank string, got \(String(describing: emptyErr))")
+        }
+    }
+
+    @Test("subscribeToCalendar and refreshSubscription add and cleanly replace read-only events")
+    func subscribeAndRefreshWithMockedService() async throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let initialICS = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        X-WR-CALNAME:Polish Holidays
+        BEGIN:VEVENT
+        UID:holiday-1
+        DTSTART;VALUE=DATE:20261111
+        DTEND;VALUE=DATE:20261112
+        SUMMARY:Święto Niepodległości
+        END:VEVENT
+        END:VCALENDAR
+        """
+
+        let updatedICS = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        X-WR-CALNAME:Polish Holidays
+        BEGIN:VEVENT
+        UID:holiday-2
+        DTSTART;VALUE=DATE:20261225
+        DTEND;VALUE=DATE:20261226
+        SUMMARY:Boże Narodzenie
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:holiday-3
+        DTSTART;VALUE=DATE:20261226
+        DTEND;VALUE=DATE:20261227
+        SUMMARY:Drugi dzień Świąt
+        END:VEVENT
+        END:VCALENDAR
+        """
+
+        let mockFeed = MockFeedProvider(payload: initialICS)
+        let mockService = SubscriptionService { url in
+            let data = await mockFeed.currentData()
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/calendar; charset=utf-8"]
+            )!
+            return (data, response)
+        }
+
+        let store = env.makeStore(subscriptionService: mockService)
+
+        try await store.subscribeToCalendar(
+            urlString: "webcal://mock.local/polish-holidays.ics",
+            name: nil,
+            hexColor: "#FF453A",
+            refreshInterval: .hourly
+        )
+
+        let subscribedCal = try #require(store.subscribedCalendars.first)
+        #expect(subscribedCal.name == "Polish Holidays")
+        #expect(subscribedCal.subscriptionURL == "https://mock.local/polish-holidays.ics")
+        #expect(subscribedCal.lastSyncedAt != nil)
+        #expect(subscribedCal.lastSyncError == nil)
+
+        let initialEvents = store.events.filter { $0.calendarId == subscribedCal.id }
+        #expect(initialEvents.count == 1)
+        #expect(initialEvents.first?.title == "Święto Niepodległości")
+        #expect(initialEvents.first?.isReadOnly == true)
+
+        // Update remote feed and refresh subscription
+        await mockFeed.setPayload(updatedICS)
+        await store.refreshSubscription(calendarId: subscribedCal.id)
+
+        let refreshedEvents = store.events.filter { $0.calendarId == subscribedCal.id }
+        #expect(refreshedEvents.count == 2)
+        let allReadOnly = refreshedEvents.allSatisfy(\.isReadOnly)
+        #expect(allReadOnly)
+        #expect(!refreshedEvents.contains { $0.uid == "holiday-1" })
+        #expect(Set(refreshedEvents.map(\.uid)) == Set(["holiday-2", "holiday-3"]))
+        #expect(store.calendarItem(for: subscribedCal.id)?.lastSyncError == nil)
+    }
+
+    @Test("Zoom controls adjust and clamp zoomLevel within AppPreferences bounds")
+    func zoomClamping() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        #expect(store.zoomLevel == AppPreferences.defaultZoom)
+
+        store.zoomIn()
+        #expect(abs(store.zoomLevel - (AppPreferences.defaultZoom + AppPreferences.zoomStep)) < 0.0001)
+
+        store.zoomOut()
+        #expect(abs(store.zoomLevel - AppPreferences.defaultZoom) < 0.0001)
+
+        store.setZoom(10.0)
+        #expect(store.zoomLevel == AppPreferences.maxZoom)
+
+        store.setZoom(0.1)
+        #expect(store.zoomLevel == AppPreferences.minZoom)
+
+        store.resetZoom()
+        #expect(store.zoomLevel == AppPreferences.defaultZoom)
+    }
+
+    @Test("searchResults matches title, location, and notes across visible calendars")
+    func searchResultsFiltering() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        let baseDate = makeLocalDate(year: 2026, month: 11, day: 20, hour: 0)
+        store.displayedDate = baseDate
+
+        store.addEvent(
+            CalendarEvent(
+                title: "Design Critique",
+                startDate: makeLocalDate(year: 2026, month: 11, day: 20, hour: 10),
+                endDate: makeLocalDate(year: 2026, month: 11, day: 20, hour: 11),
+                location: "Warsaw Office",
+                notes: "Typography review",
+                calendarId: "work"
+            )
+        )
+        store.addEvent(
+            CalendarEvent(
+                title: "Dentist Appointment",
+                startDate: makeLocalDate(year: 2026, month: 11, day: 21, hour: 14),
+                endDate: makeLocalDate(year: 2026, month: 11, day: 21, hour: 15),
+                location: "Krakow Clinic",
+                notes: "Bring X-ray results",
+                calendarId: "personal"
+            )
+        )
+        store.addEvent(
+            CalendarEvent(
+                title: "Hidden Design Sync",
+                startDate: makeLocalDate(year: 2026, month: 11, day: 22, hour: 9),
+                endDate: makeLocalDate(year: 2026, month: 11, day: 22, hour: 10),
+                calendarId: "family"
+            )
+        )
+        store.toggleCalendarVisibility(id: "family")
+
+        // Empty query returns no results
+        store.searchQuery = "   "
+        #expect(store.searchResults.isEmpty)
+
+        // Title match (hidden calendar excluded)
+        store.searchQuery = "design"
+        #expect(store.searchResults.count == 1)
+        #expect(store.searchResults.first?.title == "Design Critique")
+
+        // Location match
+        store.searchQuery = "krakow"
+        #expect(store.searchResults.count == 1)
+        #expect(store.searchResults.first?.title == "Dentist Appointment")
+
+        // Notes match
+        store.searchQuery = "X-RAY"
+        #expect(store.searchResults.count == 1)
+        #expect(store.searchResults.first?.title == "Dentist Appointment")
+    }
+}

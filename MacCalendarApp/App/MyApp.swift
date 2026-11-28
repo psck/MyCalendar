@@ -1,0 +1,143 @@
+import AppKit
+import SwiftUI
+
+@main
+struct MyApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var store = CalendarStore()
+    @State private var dockIconManager = DockIconManager.shared
+
+    private var appearanceBinding: Binding<AppAppearance> {
+        Binding(
+            get: { store.appearance },
+            set: { newValue in
+                store.appearance = newValue
+                newValue.applyToApplication()
+            }
+        )
+    }
+
+    var body: some Scene {
+        Window("MacCalendar", id: AppWindowID.mainCalendar) {
+            ContentView(store: store, appDelegate: appDelegate)
+                .preferredColorScheme(store.appearance.colorScheme)
+        }
+        .defaultSize(width: 1180, height: 780)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Event") {
+                    appDelegate.showMainWindow()
+                    store.presentNewEventSheet(initialDate: store.selectedDate)
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("New Calendar") {
+                    appDelegate.showMainWindow()
+                    store.editingCalendar = nil
+                    store.isPresentingNewCalendarSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.option, .command])
+
+                Divider()
+
+                Button("Import iCal File…") {
+                    appDelegate.showMainWindow()
+                    store.isPresentingFileImporter = true
+                }
+                .keyboardShortcut("i", modifiers: .command)
+
+                Button("Subscribe to iCal URL…") {
+                    appDelegate.showMainWindow()
+                    store.isPresentingSubscribeSheet = true
+                }
+                .keyboardShortcut("s", modifiers: [.option, .command])
+
+                Button("Refresh All Subscriptions") {
+                    Task {
+                        await store.refreshAllSubscriptions()
+                    }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(store.subscribedCalendars.isEmpty)
+            }
+
+            CommandMenu("Calendar") {
+                Button("Day") {
+                    store.viewMode = .day
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Week") {
+                    store.viewMode = .week
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Month") {
+                    store.viewMode = .month
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("Year") {
+                    store.viewMode = .year
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Divider()
+
+                Button("Go to Today") {
+                    store.goToToday()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+
+                Button("Previous Period") {
+                    store.navigatePeriod(by: -1)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+
+                Button("Next Period") {
+                    store.navigatePeriod(by: 1)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+
+                Divider()
+
+                Button("Zoom In") {
+                    store.zoomIn()
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("Zoom Out") {
+                    store.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("Actual Size") {
+                    store.resetZoom()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Picker("Appearance", selection: appearanceBinding) {
+                    ForEach(AppAppearance.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            }
+        }
+
+        #if os(macOS)
+        MenuBarExtra {
+            MenuBarCalendarView(store: store)
+                .preferredColorScheme(store.appearance.colorScheme)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "calendar")
+                Text("\(dockIconManager.currentDayNumber)")
+                    .monospacedDigit()
+            }
+        }
+        .menuBarExtraStyle(.window)
+        #endif
+    }
+}
