@@ -72,8 +72,11 @@ public nonisolated struct SubscriptionService: Sendable {
             self.dataLoader = { url in
                 var request = URLRequest(url: url)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
-                request.timeoutInterval = 30
+                request.timeoutInterval = 60
                 request.setValue("MacCalendarApp/1.0", forHTTPHeaderField: "User-Agent")
+                request.setValue("text/calendar, text/plain;q=0.9, */*;q=0.8", forHTTPHeaderField: "Accept")
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                request.setValue("no-cache", forHTTPHeaderField: "Pragma")
                 return try await URLSession.shared.data(for: request)
             }
         }

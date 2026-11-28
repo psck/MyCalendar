@@ -116,6 +116,28 @@ public struct SubscribeCalendarSheet: View {
                 prompt: Text("Optional (uses feed title if empty)")
             )
             .disabled(isSubscribing)
+
+            DisclosureGroup("Where to find your Outlook 365 or Google Calendar URL") {
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Corporate Outlook 365 (Published ICS)")
+                            .font(.caption.weight(.semibold))
+                        Text("Open outlook.office.com → Settings (⚙️) → Calendar → Shared calendars → Publish a calendar → choose 'Can view all details' → copy the ICS link.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Google Calendar (Secret iCal Address)")
+                            .font(.caption.weight(.semibold))
+                        Text("Open calendar.google.com → Settings → select your calendar → Integrate calendar → copy 'Secret address in iCal format'.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(.callout)
         } header: {
             Text("iCalendar Feed")
         } footer: {

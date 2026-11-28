@@ -324,4 +324,158 @@ struct ICalParserTests {
             Issue.record("Expected ICalParserError.notICalendarData, got \(String(describing: invalidError))")
         }
     }
+
+    @Test("Reconciles Outlook 365 RECURRENCE-ID rescheduled and cancelled occurrences without ghost duplicates")
+    func outlookRecurrenceIdRescheduledAndCancelled() throws {
+        let ics = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        PRODID:-//Microsoft Corporation//Outlook 16.0 MIMEDIR//EN
+        BEGIN:VEVENT
+        UID:040000008200E000-series-1
+        DTSTART:20261102T090000Z
+        DTEND:20261102T093000Z
+        RRULE:FREQ=WEEKLY;COUNT=3
+        SUMMARY:Weekly Engineering Sync
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:040000008200E000-series-1
+        RECURRENCE-ID:20261109T090000Z
+        DTSTART:20261109T140000Z
+        DTEND:20261109T143000Z
+        SUMMARY:Weekly Engineering Sync (Moved)
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:040000008200E000-series-1
+        RECURRENCE-ID:20261116T090000Z
+        DTSTART:20261116T090000Z
+        DTEND:20261116T093000Z
+        STATUS:CANCELLED
+        SUMMARY:Weekly Engineering Sync
+        END:VEVENT
+        END:VCALENDAR
+        """
+
+        let parsed = try parser.parse(string: ics, isReadOnly: true)
+        #expect(parsed.events.count == 2)
+
+        let master = try #require(parsed.events.first(where: { $0.recurrenceRule != nil }))
+        let moved = try #require(parsed.events.first(where: { $0.recurrenceRule == nil }))
+
+        #expect(master.uid == "040000008200E000-series-1")
+        #expect(moved.uid != master.uid)
+        #expect(moved.uid.hasPrefix("040000008200E000-series-1#"))
+        #expect(moved.title == "Weekly Engineering Sync (Moved)")
+        #expect(master.exceptionDates.count == 2)
+
+        let expander = RecurrenceExpander()
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let window = DateInterval(
+            start: makeUTCDate(year: 2026, month: 11, day: 1, hour: 0, minute: 0),
+            end: makeUTCDate(year: 2026, month: 11, day: 30, hour: 0, minute: 0)
+        )
+
+        let allOccurrences = parsed.events.flatMap { expander.occurrences(of: $0, in: window, calendar: utcCal) }
+            .sorted { $0.startDate < $1.startDate }
+
+        // Only Nov 2 09:00 (master) and Nov 9 14:00 (moved) remain; Nov 9 09:00 and Nov 16 09:00 are excluded.
+        #expect(allOccurrences.count == 2)
+        #expect(allOccurrences[0].startDate == makeUTCDate(year: 2026, month: 11, day: 2, hour: 9, minute: 0))
+        #expect(allOccurrences[1].startDate == makeUTCDate(year: 2026, month: 11, day: 9, hour: 14, minute: 0))
+        #expect(allOccurrences[1].title == "Weekly Engineering Sync (Moved)")
+    }
+
+    @Test("Resolves Outlook Customized Time Zone via VTIMEZONE offset and expanded Windows TZIDs")
+    func vtimezoneAndExpandedWindowsTimeZones() throws {
+        let ics = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VTIMEZONE
+        TZID:Customized Time Zone
+        BEGIN:STANDARD
+        DTSTART:16010101T030000
+        TZOFFSETFROM:+0300
+        TZOFFSETTO:+0200
+        END:STANDARD
+        END:VTIMEZONE
+        BEGIN:VEVENT
+        UID:custom-vtz-1
+        DTSTART;TZID="Customized Time Zone":20261115T120000
+        DTEND;TZID="Customized Time Zone":20261115T130000
+        SUMMARY:Custom TZ Meeting
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:expanded-win-tz
+        DTSTART;TZID="SE Asia Standard Time":20261115T170000
+        DTEND;TZID="SE Asia Standard Time":20261115T180000
+        SUMMARY:Bangkok Sync
+        END:VEVENT
+        END:VCALENDAR
+        """
+
+        let parsed = try parser.parse(string: ics)
+        #expect(parsed.events.count == 2)
+
+        let customEvent = try #require(parsed.events.first(where: { $0.uid == "custom-vtz-1" }))
+        // 12:00 at +0200 == 10:00 UTC
+        #expect(customEvent.startDate == makeUTCDate(year: 2026, month: 11, day: 15, hour: 10, minute: 0))
+
+        let bangkokEvent = try #require(parsed.events.first(where: { $0.uid == "expanded-win-tz" }))
+        // 17:00 Asia/Bangkok (+0700) == 10:00 UTC
+        #expect(bangkokEvent.startDate == makeUTCDate(year: 2026, month: 11, day: 15, hour: 10, minute: 0))
+    }
+
+    @Test("Extracts Teams, Google Meet, and Zoom join URLs when URL property is omitted")
+    func meetingJoinURLExtraction() throws {
+        let ics = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VEVENT
+        UID:teams-prop
+        DTSTART:20261115T090000Z
+        DTEND:20261115T093000Z
+        SUMMARY:Teams Header Meeting
+        X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/abc123
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:meet-prop
+        DTSTART:20261115T100000Z
+        DTEND:20261115T103000Z
+        SUMMARY:Google Meet Event
+        X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:desc-teams
+        DTSTART:20261115T110000Z
+        DTEND:20261115T113000Z
+        SUMMARY:Description Teams Link
+        DESCRIPTION:Join the meeting now: <https://teams.microsoft.com/l/meetup-join/xyz789>\\nMeeting ID: 123
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:explicit-url-wins
+        DTSTART:20261115T120000Z
+        DTEND:20261115T123000Z
+        SUMMARY:Explicit URL Precedence
+        URL:https://example.com/custom-agenda
+        X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/ignored
+        END:VEVENT
+        END:VCALENDAR
+        """
+
+        let parsed = try parser.parse(string: ics)
+        #expect(parsed.events.count == 4)
+
+        let teamsProp = try #require(parsed.events.first(where: { $0.uid == "teams-prop" }))
+        #expect(teamsProp.urlString == "https://teams.microsoft.com/l/meetup-join/abc123")
+
+        let meetProp = try #require(parsed.events.first(where: { $0.uid == "meet-prop" }))
+        #expect(meetProp.urlString == "https://meet.google.com/abc-defg-hij")
+
+        let descTeams = try #require(parsed.events.first(where: { $0.uid == "desc-teams" }))
+        #expect(descTeams.urlString == "https://teams.microsoft.com/l/meetup-join/xyz789")
+
+        let explicitURL = try #require(parsed.events.first(where: { $0.uid == "explicit-url-wins" }))
+        #expect(explicitURL.urlString == "https://example.com/custom-agenda")
+    }
 }

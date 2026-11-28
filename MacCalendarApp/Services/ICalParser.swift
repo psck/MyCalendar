@@ -73,11 +73,14 @@ public nonisolated struct ICalParser: Sendable {
         var calendarName: String?
         var calendarDescription: String?
         var calendarDefaultTimeZone: TimeZone = .current
+        var vtimezonesByTZID: [String: TimeZone] = [:]
         var events: [CalendarEvent] = []
+        var exceptionsByMasterUID: [String: [Date]] = [:]
         var warnings: [String] = []
 
         var componentStack: [String] = []
         var currentBuilder: EventBuilder?
+        var currentTimeZoneBuilder: TimeZoneBuilder?
 
         for line in unfoldedLines {
             guard !line.isEmpty else { continue }
@@ -91,6 +94,8 @@ public nonisolated struct ICalParser: Sendable {
                 componentStack.append(component)
                 if component == "VEVENT" && componentStack.count >= 2 && componentStack[componentStack.count - 2] == "VCALENDAR" {
                     currentBuilder = EventBuilder()
+                } else if component == "VTIMEZONE" && componentStack.count >= 2 && componentStack[componentStack.count - 2] == "VCALENDAR" {
+                    currentTimeZoneBuilder = TimeZoneBuilder()
                 }
                 continue
             }
@@ -101,16 +106,27 @@ public nonisolated struct ICalParser: Sendable {
                     switch builder.build(
                         defaultCalendarId: defaultCalendarId,
                         isReadOnly: isReadOnly,
-                        fallbackTimeZone: calendarDefaultTimeZone
+                        fallbackTimeZone: calendarDefaultTimeZone,
+                        vtimezones: vtimezonesByTZID
                     ) {
-                    case .event(let event):
+                    case .event(let event, let masterUID, let recurrenceIdDate):
                         events.append(event)
-                    case .cancelled:
-                        break
+                        if let masterUID, let recurrenceIdDate {
+                            exceptionsByMasterUID[masterUID, default: []].append(recurrenceIdDate)
+                        }
+                    case .cancelled(let masterUID, let recurrenceIdDate):
+                        if let masterUID, let recurrenceIdDate {
+                            exceptionsByMasterUID[masterUID, default: []].append(recurrenceIdDate)
+                        }
                     case .warning(let message):
                         warnings.append(message)
                     }
                     currentBuilder = nil
+                } else if component == "VTIMEZONE", componentStack.last == "VTIMEZONE", let tzBuilder = currentTimeZoneBuilder {
+                    if let (tzid, resolved) = tzBuilder.build() {
+                        vtimezonesByTZID[tzid] = resolved
+                    }
+                    currentTimeZoneBuilder = nil
                 }
                 if componentStack.last == component {
                     componentStack.removeLast()
@@ -135,12 +151,30 @@ public nonisolated struct ICalParser: Sendable {
                         calendarDescription = unescaped
                     }
                 case "X-WR-TIMEZONE":
-                    if let tz = resolveTimeZone(named: value) {
+                    if let tz = resolveTimeZone(named: value, vtimezones: vtimezonesByTZID) {
                         calendarDefaultTimeZone = tz
                     }
                 default:
                     break
                 }
+            } else if activeComponent == "VTIMEZONE", var tzBuilder = currentTimeZoneBuilder {
+                if name == "TZID" {
+                    tzBuilder.tzid = value
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                }
+                currentTimeZoneBuilder = tzBuilder
+            } else if (activeComponent == "STANDARD" || activeComponent == "DAYLIGHT"),
+                      componentStack.contains("VTIMEZONE"),
+                      var tzBuilder = currentTimeZoneBuilder {
+                if name == "TZOFFSETTO", let seconds = Self.parseUTCOffsetSeconds(value) {
+                    if activeComponent == "STANDARD" {
+                        tzBuilder.standardOffsetSeconds = seconds
+                    } else {
+                        tzBuilder.daylightOffsetSeconds = seconds
+                    }
+                }
+                currentTimeZoneBuilder = tzBuilder
             } else if activeComponent == "VEVENT", var builder = currentBuilder {
                 // Only capture properties belonging directly to VEVENT (never nested VALARM/VTIMEZONE/VTODO).
                 switch name {
@@ -154,12 +188,18 @@ public nonisolated struct ICalParser: Sendable {
                     builder.location = unescapeText(value)
                 case "URL":
                     builder.urlString = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                case "X-MICROSOFT-SKYPETEAMSMEETINGURL":
+                    builder.teamsMeetingURL = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                case "X-GOOGLE-CONFERENCE":
+                    builder.googleConferenceURL = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 case "STATUS":
                     builder.status = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 case "DTSTART":
                     builder.dtStartRaw = (value, property.parameters)
                 case "DTEND":
                     builder.dtEndRaw = (value, property.parameters)
+                case "RECURRENCE-ID":
+                    builder.recurrenceIdRaw = (value, property.parameters)
                 case "DURATION":
                     builder.durationRaw = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 case "RRULE":
@@ -174,6 +214,17 @@ public nonisolated struct ICalParser: Sendable {
                     break
                 }
                 currentBuilder = builder
+            }
+        }
+
+        // Fold cancelled or rescheduled RECURRENCE-ID timestamps into their parent recurring series' exceptionDates
+        // so moved/cancelled corporate meetings never duplicate or linger at their original slot.
+        if !exceptionsByMasterUID.isEmpty {
+            for index in events.indices where events[index].recurrenceRule != nil {
+                if let extraExceptions = exceptionsByMasterUID[events[index].uid], !extraExceptions.isEmpty {
+                    let merged = Set(events[index].exceptionDates + extraExceptions)
+                    events[index].exceptionDates = Array(merged).sorted()
+                }
             }
         }
 
@@ -305,7 +356,8 @@ public nonisolated struct ICalParser: Sendable {
     private func parseDateValue(
         _ raw: String,
         parameters: [String: String],
-        fallbackTimeZone: TimeZone
+        fallbackTimeZone: TimeZone,
+        vtimezones: [String: TimeZone] = [:]
     ) -> ParsedDateValue? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -332,7 +384,7 @@ public nonisolated struct ICalParser: Sendable {
         }
 
         let resolvedTZ: TimeZone
-        if let tzid = parameters["TZID"], let matched = resolveTimeZone(named: tzid) {
+        if let tzid = parameters["TZID"], let matched = resolveTimeZone(named: tzid, vtimezones: vtimezones) {
             resolvedTZ = matched
         } else {
             resolvedTZ = fallbackTimeZone
@@ -354,7 +406,7 @@ public nonisolated struct ICalParser: Sendable {
         return nil
     }
 
-    private func resolveTimeZone(named rawName: String) -> TimeZone? {
+    private func resolveTimeZone(named rawName: String, vtimezones: [String: TimeZone] = [:]) -> TimeZone? {
         let trimmed = rawName
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
@@ -374,7 +426,78 @@ public nonisolated struct ICalParser: Sendable {
             return mapped
         }
 
+        if let vtz = vtimezones[trimmed] ?? vtimezones[withoutLeadingSlash] {
+            return vtz
+        }
+
         return nil
+    }
+
+    /// Parses an RFC 5545 `TZOFFSETTO` / `TZOFFSETFROM` value (e.g. `"+0100"`, `"-0500"`, `"+0530"`) into seconds.
+    private static func parseUTCOffsetSeconds(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 5 || trimmed.count == 7 else { return nil }
+        guard let signChar = trimmed.first, signChar == "+" || signChar == "-" else { return nil }
+        let sign = signChar == "-" ? -1 : 1
+        let digits = String(trimmed.dropFirst())
+        guard let hours = Int(digits.prefix(2)),
+              let minutes = Int(digits.dropFirst(2).prefix(2)) else {
+            return nil
+        }
+        let seconds = digits.count == 6 ? (Int(digits.suffix(2)) ?? 0) : 0
+        return sign * (hours * 3600 + minutes * 60 + seconds)
+    }
+
+    /// Extracts the first Microsoft Teams, Google Meet, Zoom, or Webex join URL from freeform text.
+    private static func extractMeetingJoinURL(from text: String) -> String? {
+        guard !text.isEmpty else { return nil }
+        let conferencingHosts = [
+            "teams.microsoft.com",
+            "teams.live.com",
+            "meet.google.com",
+            "zoom.us",
+            "webex.com"
+        ]
+
+        var searchStart = text.startIndex
+        while let httpsRange = text.range(of: "https://", options: .caseInsensitive, range: searchStart..<text.endIndex) {
+            let candidateStart = httpsRange.lowerBound
+            var candidateEnd = httpsRange.upperBound
+            while candidateEnd < text.endIndex {
+                let ch = text[candidateEnd]
+                if ch.isWhitespace || ch == ">" || ch == "\"" || ch == "'" || ch == ")" || ch == "]" {
+                    break
+                }
+                candidateEnd = text.index(after: candidateEnd)
+            }
+
+            let rawCandidate = String(text[candidateStart..<candidateEnd])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".,;"))
+            if let url = URL(string: rawCandidate),
+               let host = url.host?.lowercased(),
+               conferencingHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+                return rawCandidate
+            }
+
+            searchStart = candidateEnd
+        }
+
+        return nil
+    }
+
+    private struct TimeZoneBuilder {
+        var tzid: String?
+        var standardOffsetSeconds: Int?
+        var daylightOffsetSeconds: Int?
+
+        func build() -> (String, TimeZone)? {
+            guard let tzid, !tzid.isEmpty,
+                  let offset = standardOffsetSeconds ?? daylightOffsetSeconds,
+                  let timeZone = TimeZone(secondsFromGMT: offset) else {
+                return nil
+            }
+            return (tzid, timeZone)
+        }
     }
 
     private static let windowsTimeZoneMap: [String: String] = [
@@ -388,20 +511,41 @@ public nonisolated struct ICalParser: Sendable {
         "FLE Standard Time": "Europe/Helsinki",
         "GTB Standard Time": "Europe/Athens",
         "Russian Standard Time": "Europe/Moscow",
+        "Turkey Standard Time": "Europe/Istanbul",
+        "Israel Standard Time": "Asia/Jerusalem",
+        "Arabian Standard Time": "Asia/Dubai",
+        "Arab Standard Time": "Asia/Riyadh",
+        "South Africa Standard Time": "Africa/Johannesburg",
         "Eastern Standard Time": "America/New_York",
+        "US Eastern Standard Time": "America/Indiana/Indianapolis",
         "Central Standard Time": "America/Chicago",
+        "Central Standard Time (Mexico)": "America/Mexico_City",
         "Mountain Standard Time": "America/Denver",
+        "US Mountain Standard Time": "America/Phoenix",
         "Pacific Standard Time": "America/Los_Angeles",
         "Alaskan Standard Time": "America/Anchorage",
         "Hawaiian Standard Time": "Pacific/Honolulu",
         "Atlantic Standard Time": "America/Halifax",
+        "Newfoundland Standard Time": "America/St_Johns",
+        "SA Pacific Standard Time": "America/Bogota",
+        "E. South America Standard Time": "America/Sao_Paulo",
+        "Argentina Standard Time": "America/Argentina/Buenos_Aires",
         "UTC": "GMT",
         "Coordinated Universal Time": "GMT",
+        "UTC-08": "Etc/GMT+8",
+        "UTC-05": "Etc/GMT+5",
+        "UTC+01": "Etc/GMT-1",
+        "UTC+02": "Etc/GMT-2",
         "Tokyo Standard Time": "Asia/Tokyo",
+        "Korea Standard Time": "Asia/Seoul",
         "China Standard Time": "Asia/Shanghai",
+        "Taipei Standard Time": "Asia/Taipei",
         "Singapore Standard Time": "Asia/Singapore",
+        "SE Asia Standard Time": "Asia/Bangkok",
         "India Standard Time": "Asia/Kolkata",
         "AUS Eastern Standard Time": "Australia/Sydney",
+        "AUS Central Standard Time": "Australia/Darwin",
+        "W. Australia Standard Time": "Australia/Perth",
         "New Zealand Standard Time": "Pacific/Auckland"
     ]
 
@@ -461,8 +605,8 @@ public nonisolated struct ICalParser: Sendable {
     // MARK: - Event Builder
 
     private enum EventBuildResult {
-        case event(CalendarEvent)
-        case cancelled
+        case event(CalendarEvent, masterUIDForException: String?, recurrenceIdDate: Date?)
+        case cancelled(masterUIDForException: String?, recurrenceIdDate: Date?)
         case warning(String)
     }
 
@@ -472,9 +616,12 @@ public nonisolated struct ICalParser: Sendable {
         var description: String = ""
         var location: String = ""
         var urlString: String = ""
+        var teamsMeetingURL: String?
+        var googleConferenceURL: String?
         var status: String?
         var dtStartRaw: (value: String, params: [String: String])?
         var dtEndRaw: (value: String, params: [String: String])?
+        var recurrenceIdRaw: (value: String, params: [String: String])?
         var durationRaw: String?
         var recurrenceRule: RecurrenceRule?
         var exDateRaws: [(value: String, params: [String: String])] = []
@@ -482,18 +629,33 @@ public nonisolated struct ICalParser: Sendable {
         func build(
             defaultCalendarId: String,
             isReadOnly: Bool,
-            fallbackTimeZone: TimeZone
+            fallbackTimeZone: TimeZone,
+            vtimezones: [String: TimeZone]
         ) -> EventBuildResult {
-            if status == "CANCELLED" {
-                return .cancelled
+            let parser = ICalParser()
+            let baseUID = (uid?.isEmpty == false) ? (uid ?? UUID().uuidString) : UUID().uuidString
+            let parsedRecurrenceIdDate = recurrenceIdRaw.flatMap {
+                parser.parseDateValue(
+                    $0.value,
+                    parameters: $0.params,
+                    fallbackTimeZone: fallbackTimeZone,
+                    vtimezones: vtimezones
+                )?.date
             }
 
-            let parser = ICalParser()
+            if status == "CANCELLED" {
+                return .cancelled(
+                    masterUIDForException: parsedRecurrenceIdDate != nil ? baseUID : nil,
+                    recurrenceIdDate: parsedRecurrenceIdDate
+                )
+            }
+
             guard let startRaw = dtStartRaw,
                   let parsedStart = parser.parseDateValue(
                       startRaw.value,
                       parameters: startRaw.params,
-                      fallbackTimeZone: fallbackTimeZone
+                      fallbackTimeZone: fallbackTimeZone,
+                      vtimezones: vtimezones
                   ) else {
                 let label = summary.isEmpty ? "(untitled)" : summary
                 return .warning("Skipped VEVENT '\(label)' missing a valid DTSTART.")
@@ -508,7 +670,8 @@ public nonisolated struct ICalParser: Sendable {
                let parsedEnd = parser.parseDateValue(
                    endRaw.value,
                    parameters: endRaw.params,
-                   fallbackTimeZone: fallbackTimeZone
+                   fallbackTimeZone: fallbackTimeZone,
+                   vtimezones: vtimezones
                ) {
                 if isAllDay {
                     // RFC 5545 DTEND for VALUE=DATE is exclusive; subtract 1 second so single-day
@@ -541,17 +704,35 @@ public nonisolated struct ICalParser: Sendable {
                     if let parsed = parser.parseDateValue(
                         String(token),
                         parameters: exRaw.params,
-                        fallbackTimeZone: fallbackTimeZone
+                        fallbackTimeZone: fallbackTimeZone,
+                        vtimezones: vtimezones
                     ) {
                         exceptionDates.append(parsed.date)
                     }
                 }
             }
 
-            let resolvedUID = (uid?.isEmpty == false) ? (uid ?? UUID().uuidString) : UUID().uuidString
+            let resolvedUID: String
+            if let recurrenceIdDate = parsedRecurrenceIdDate {
+                let timestamp = Int64(recurrenceIdDate.timeIntervalSince1970.rounded())
+                resolvedUID = "\(baseUID)#\(timestamp)"
+            } else {
+                resolvedUID = baseUID
+            }
+
             let resolvedTitle = summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "Untitled Event"
                 : summary.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let resolvedURL: String = {
+                let explicit = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !explicit.isEmpty { return explicit }
+                if let teams = teamsMeetingURL, !teams.isEmpty { return teams }
+                if let meet = googleConferenceURL, !meet.isEmpty { return meet }
+                if let fromLocation = ICalParser.extractMeetingJoinURL(from: location) { return fromLocation }
+                if let fromDescription = ICalParser.extractMeetingJoinURL(from: description) { return fromDescription }
+                return ""
+            }()
 
             let event = CalendarEvent(
                 id: UUID().uuidString,
@@ -562,13 +743,17 @@ public nonisolated struct ICalParser: Sendable {
                 isAllDay: isAllDay,
                 location: location,
                 notes: description,
-                urlString: urlString,
+                urlString: resolvedURL,
                 calendarId: defaultCalendarId,
-                recurrenceRule: recurrenceRule,
+                recurrenceRule: parsedRecurrenceIdDate == nil ? recurrenceRule : nil,
                 exceptionDates: exceptionDates,
                 isReadOnly: isReadOnly
             )
-            return .event(event)
+            return .event(
+                event,
+                masterUIDForException: parsedRecurrenceIdDate != nil ? baseUID : nil,
+                recurrenceIdDate: parsedRecurrenceIdDate
+            )
         }
     }
 }
