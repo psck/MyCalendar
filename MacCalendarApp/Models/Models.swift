@@ -86,15 +86,6 @@ public nonisolated struct CalendarItem: Identifiable, Hashable, Codable, Sendabl
         Color(hex: hexColor)
     }
 
-    /// Default built-in calendars seeded for a fresh workspace.
-    public static let defaults: [CalendarItem] = [
-        CalendarItem(id: "work", name: "Work", hexColor: "#0A84FF"),
-        CalendarItem(id: "personal", name: "Personal", hexColor: "#30D158"),
-        CalendarItem(id: "family", name: "Family", hexColor: "#FF9F0A"),
-        CalendarItem(id: "birthdays", name: "Birthdays", hexColor: "#BF5AF2"),
-        CalendarItem(id: "important", name: "Important", hexColor: "#FF453A")
-    ]
-
     /// Curated macOS-inspired color swatches for calendar creation and editing.
     public static let colorPalette: [(name: String, hex: String)] = [
         ("Blue", "#0A84FF"),

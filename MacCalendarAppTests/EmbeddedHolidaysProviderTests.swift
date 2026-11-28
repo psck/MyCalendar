@@ -95,8 +95,7 @@ struct EmbeddedHolidaysProviderTests {
 
         let store = CalendarStore(
             persistence: PersistenceManager(fileURL: fileURL),
-            userDefaults: userDefaults,
-            seedSampleDataIfEmpty: false
+            userDefaults: userDefaults
         )
 
         #expect(store.embeddedCalendars.count == 3)
@@ -131,8 +130,7 @@ struct EmbeddedHolidaysProviderTests {
 
         let store = CalendarStore(
             persistence: PersistenceManager(fileURL: fileURL),
-            userDefaults: userDefaults,
-            seedSampleDataIfEmpty: false
+            userDefaults: userDefaults
         )
 
         let wigiliaDay = makeDate(year: 2026, month: 12, day: 24)
@@ -155,8 +153,7 @@ struct EmbeddedHolidaysProviderTests {
         store.userCountry = .unitedKingdom
         let reloaded = CalendarStore(
             persistence: PersistenceManager(fileURL: fileURL),
-            userDefaults: userDefaults,
-            seedSampleDataIfEmpty: false
+            userDefaults: userDefaults
         )
         #expect(reloaded.userCountry == .unitedKingdom)
         #expect(reloaded.activeLocalHolidayCalendarId == EmbeddedHolidaysProvider.ukCalendarId)

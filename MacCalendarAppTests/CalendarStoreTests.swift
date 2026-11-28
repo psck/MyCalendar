@@ -39,18 +39,23 @@ struct CalendarStoreTests {
             self.userDefaults = UserDefaults(suiteName: suiteName)!
         }
 
+        private static let testLocalCalendars: [CalendarItem] = [
+            CalendarItem(id: "work", name: "Work", hexColor: "#0A84FF"),
+            CalendarItem(id: "personal", name: "Personal", hexColor: "#30D158"),
+            CalendarItem(id: "family", name: "Family", hexColor: "#FF9F0A")
+        ]
+
         func makeStore(
             subscriptionService: SubscriptionService = SubscriptionService(),
-            seedDefaultLocalCalendars: Bool = true
+            seedTestLocalCalendars: Bool = true
         ) -> CalendarStore {
             let store = CalendarStore(
                 persistence: PersistenceManager(fileURL: fileURL),
                 subscriptionService: subscriptionService,
-                userDefaults: userDefaults,
-                seedSampleDataIfEmpty: false
+                userDefaults: userDefaults
             )
-            if seedDefaultLocalCalendars && store.localCalendars.isEmpty {
-                for item in CalendarItem.defaults {
+            if seedTestLocalCalendars && store.localCalendars.isEmpty {
+                for item in Self.testLocalCalendars {
                     store.addCalendar(item)
                 }
             }
@@ -429,10 +434,98 @@ struct CalendarStoreTests {
         let env = IsolatedEnvironment()
         defer { env.cleanup() }
 
-        let store = env.makeStore(seedDefaultLocalCalendars: false)
+        let store = env.makeStore(seedTestLocalCalendars: false)
         #expect(store.localCalendars.isEmpty)
         #expect(store.embeddedCalendars.count == 3)
         #expect(store.events.isEmpty)
+    }
+
+    @Test("Legacy v1 snapshot migrates away pre-populated local calendars and sample events")
+    func migratesLegacyV1PrepopulatedCalendarsAndSampleEvents() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let persistence = PersistenceManager(fileURL: env.fileURL)
+        let legacySnapshot = CalendarStoreSnapshot(
+            schemaVersion: 1,
+            calendars: [
+                CalendarItem(id: "work", name: "Work", hexColor: "#0A84FF", isVisible: false),
+                CalendarItem(id: "personal", name: "Personal", hexColor: "#30D158", isVisible: false),
+                CalendarItem(id: "family", name: "Family", hexColor: "#FF9F0A", isVisible: false),
+                CalendarItem(id: "birthdays", name: "Birthdays", hexColor: "#BF5AF2", isVisible: false),
+                CalendarItem(id: "important", name: "Important", hexColor: "#FF453A", isVisible: false),
+                CalendarItem(id: EmbeddedHolidaysProvider.polandCalendarId, name: "Poland Bank Holidays", hexColor: "#FF375F", isVisible: true),
+                CalendarItem(id: EmbeddedHolidaysProvider.ukCalendarId, name: "UK Bank Holidays", hexColor: "#5E5CE6", isVisible: false)
+            ],
+            events: [
+                CalendarEvent(
+                    title: "Team Standup",
+                    startDate: makeLocalDate(year: 2026, month: 11, day: 23, hour: 9, minute: 30),
+                    endDate: makeLocalDate(year: 2026, month: 11, day: 23, hour: 10),
+                    notes: "Daily engineering sync and blockers check-in.",
+                    calendarId: "work"
+                ),
+                CalendarEvent(
+                    title: "Evening Run",
+                    startDate: makeLocalDate(year: 2026, month: 11, day: 28, hour: 18),
+                    endDate: makeLocalDate(year: 2026, month: 11, day: 28, hour: 19),
+                    notes: "Easy 8 km recovery run.",
+                    calendarId: "personal"
+                )
+            ]
+        )
+        try persistence.save(legacySnapshot)
+
+        let store = env.makeStore(seedTestLocalCalendars: false)
+        #expect(store.localCalendars.isEmpty)
+        #expect(store.events.isEmpty)
+        #expect(store.embeddedCalendars.count == 3)
+        #expect(store.calendarItem(for: EmbeddedHolidaysProvider.polandCalendarId)?.isVisible == true)
+        #expect(store.calendarItem(for: EmbeddedHolidaysProvider.ukCalendarId)?.isVisible == false)
+
+        let persisted = try #require(try persistence.load())
+        #expect(persisted.schemaVersion == CalendarStoreSnapshot.currentSchemaVersion)
+        #expect(persisted.events.isEmpty)
+        #expect(persisted.calendars.allSatisfy { $0.isEmbedded })
+    }
+
+    @Test("Legacy v1 migration preserves user-created calendars and events")
+    func legacyV1MigrationPreservesUserData() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let persistence = PersistenceManager(fileURL: env.fileURL)
+        let customCalendar = CalendarItem(id: "custom-cal-1", name: "My Schedule", hexColor: "#30D158")
+        let legacySnapshot = CalendarStoreSnapshot(
+            schemaVersion: 1,
+            calendars: [
+                CalendarItem(id: "work", name: "Work", hexColor: "#0A84FF"),
+                CalendarItem(id: "personal", name: "Personal", hexColor: "#30D158"),
+                customCalendar
+            ],
+            events: [
+                CalendarEvent(
+                    title: "Design Review",
+                    startDate: makeLocalDate(year: 2026, month: 11, day: 28, hour: 11),
+                    endDate: makeLocalDate(year: 2026, month: 11, day: 28, hour: 12),
+                    notes: "Review calendar typography, bilingual headers, and dark mode contrast.",
+                    calendarId: "work"
+                ),
+                CalendarEvent(
+                    title: "Client Demo",
+                    startDate: makeLocalDate(year: 2026, month: 11, day: 29, hour: 14),
+                    endDate: makeLocalDate(year: 2026, month: 11, day: 29, hour: 15),
+                    notes: "User-created event",
+                    calendarId: "work"
+                )
+            ]
+        )
+        try persistence.save(legacySnapshot)
+
+        let store = env.makeStore(seedTestLocalCalendars: false)
+        #expect(Set(store.localCalendars.map(\.id)) == Set(["work", "custom-cal-1"]))
+        #expect(store.events.count == 1)
+        #expect(store.events.first?.title == "Client Demo")
     }
 
     @Test("AppDelegate.isEligibleMainWindow rejects non-keyable windows and panels")

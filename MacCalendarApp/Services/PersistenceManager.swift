@@ -2,7 +2,8 @@ import Foundation
 
 /// Versioned persistence snapshot stored on disk for `CalendarStore`.
 public nonisolated struct CalendarStoreSnapshot: Codable, Sendable {
-    public static let currentSchemaVersion = 1
+    /// Schema v2 removes legacy v1 pre-populated local calendars and sample events.
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var calendars: [CalendarItem]

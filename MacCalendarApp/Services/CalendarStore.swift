@@ -85,8 +85,7 @@ public final class CalendarStore {
     public init(
         persistence: PersistenceManager = PersistenceManager(),
         subscriptionService: SubscriptionService = SubscriptionService(),
-        userDefaults: UserDefaults = .standard,
-        seedSampleDataIfEmpty: Bool = false
+        userDefaults: UserDefaults = .standard
     ) {
         self.persistence = persistence
         self.subscriptionService = subscriptionService
@@ -125,7 +124,7 @@ public final class CalendarStore {
             self.userCountry = UserCountry.fromCurrentLocale()
         }
 
-        loadInitialState(seedSampleDataIfEmpty: seedSampleDataIfEmpty)
+        loadInitialState()
     }
 
     // MARK: - Calendar Helpers
@@ -374,7 +373,7 @@ public final class CalendarStore {
         }
 
         let data = try Data(contentsOf: url)
-        let defaultTarget = localCalendars.first?.id ?? calendars.first?.id ?? "work"
+        let defaultTarget = localCalendars.first?.id ?? ""
         return try icalParser.parse(data: data, defaultCalendarId: defaultTarget, isReadOnly: false)
     }
 
@@ -397,7 +396,7 @@ public final class CalendarStore {
             destinationId = created.id
         } else if let targetCalendarId, calendars.contains(where: { $0.id == targetCalendarId }) {
             destinationId = targetCalendarId
-        } else if let fallback = localCalendars.first?.id ?? calendars.first?.id {
+        } else if let fallback = localCalendars.first?.id {
             destinationId = fallback
         } else {
             let created = CalendarItem(
@@ -643,12 +642,66 @@ public final class CalendarStore {
         }
     }
 
-    private func loadInitialState(seedSampleDataIfEmpty: Bool) {
+    private struct LegacySampleEventKey: Hashable {
+        let calendarId: String
+        let title: String
+        let notes: String
+    }
+
+    private static let legacyDefaultLocalCalendarIds: Set<String> = [
+        "work",
+        "personal",
+        "family",
+        "birthdays",
+        "important"
+    ]
+
+    private static let legacySampleEventKeys: Set<LegacySampleEventKey> = [
+        LegacySampleEventKey(
+            calendarId: "work",
+            title: "Team Standup",
+            notes: "Daily engineering sync and blockers check-in."
+        ),
+        LegacySampleEventKey(
+            calendarId: "work",
+            title: "Design Review",
+            notes: "Review calendar typography, bilingual headers, and dark mode contrast."
+        ),
+        LegacySampleEventKey(
+            calendarId: "personal",
+            title: "Evening Run",
+            notes: "Easy 8 km recovery run."
+        ),
+        LegacySampleEventKey(
+            calendarId: "family",
+            title: "Family Dinner",
+            notes: "Weekend catch-up with family."
+        ),
+        LegacySampleEventKey(
+            calendarId: "important",
+            title: "Sprint Planning Deadline",
+            notes: "Finalize roadmap milestones and release scope."
+        ),
+        LegacySampleEventKey(
+            calendarId: "birthdays",
+            title: "Anna's Birthday",
+            notes: "Pick up flowers and birthday card."
+        )
+    ]
+
+    private func loadInitialState() {
         do {
             if let snapshot = try persistence.load() {
                 calendars = snapshot.calendars
                 events = snapshot.events
-                ensureEmbeddedHolidayCalendars()
+
+                if snapshot.schemaVersion < CalendarStoreSnapshot.currentSchemaVersion {
+                    migrateLegacyPrepopulatedLocalCalendars()
+                    ensureEmbeddedHolidayCalendars()
+                    persist()
+                } else {
+                    ensureEmbeddedHolidayCalendars()
+                }
                 return
             }
         } catch {
@@ -656,13 +709,30 @@ public final class CalendarStore {
         }
 
         calendars = []
+        events = []
         ensureEmbeddedHolidayCalendars()
-        if seedSampleDataIfEmpty {
-            calendars.insert(contentsOf: CalendarItem.defaults, at: 0)
-            events = Self.makeSampleEvents(referenceDate: Date(), calendar: calendar)
-            persist()
-        } else {
-            events = []
+    }
+
+    /// Removes legacy v1 pre-populated sample events and any unused legacy default local calendars
+    /// (`work`, `personal`, `family`, `birthdays`, `important`), while preserving user-created events
+    /// and calendars.
+    private func migrateLegacyPrepopulatedLocalCalendars() {
+        events.removeAll { event in
+            Self.legacySampleEventKeys.contains(
+                LegacySampleEventKey(
+                    calendarId: event.calendarId,
+                    title: event.title,
+                    notes: event.notes
+                )
+            )
+        }
+
+        let calendarIdsWithRemainingEvents = Set(events.map(\.calendarId))
+        calendars.removeAll { item in
+            Self.legacyDefaultLocalCalendarIds.contains(item.id)
+                && !item.isSubscribed
+                && !item.isEmbedded
+                && !calendarIdsWithRemainingEvents.contains(item.id)
         }
     }
 
@@ -671,84 +741,5 @@ public final class CalendarStore {
         for embedded in EmbeddedHolidaysProvider.calendars where !existingIds.contains(embedded.id) {
             calendars.append(embedded)
         }
-    }
-
-    private static func makeSampleEvents(referenceDate: Date, calendar: Calendar) -> [CalendarEvent] {
-        let today = calendar.startOfDay(for: referenceDate)
-
-        func date(dayOffset: Int, hour: Int, minute: Int = 0) -> Date {
-            let shifted = calendar.date(byAdding: .day, value: dayOffset, to: today) ?? today
-            return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: shifted) ?? shifted
-        }
-
-        func endOfDay(dayOffset: Int) -> Date {
-            let shifted = calendar.date(byAdding: .day, value: dayOffset, to: today) ?? today
-            return calendar.date(bySettingHour: 23, minute: 59, second: 59, of: shifted) ?? shifted
-        }
-
-        let mondayOfWeek = BilingualDateFormatter.weekDates(containing: today, calendar: calendar).first ?? today
-        let standupStart = calendar.date(bySettingHour: 9, minute: 30, second: 0, of: mondayOfWeek) ?? mondayOfWeek
-        let standupEnd = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: mondayOfWeek) ?? mondayOfWeek
-
-        return [
-            CalendarEvent(
-                title: "Team Standup",
-                startDate: standupStart,
-                endDate: standupEnd,
-                location: "Zoom",
-                notes: "Daily engineering sync and blockers check-in.",
-                calendarId: "work",
-                recurrenceRule: RecurrenceRule(
-                    frequency: .weekly,
-                    interval: 1,
-                    byDay: [
-                        ByDayRule(weekday: .monday),
-                        ByDayRule(weekday: .wednesday),
-                        ByDayRule(weekday: .friday)
-                    ]
-                )
-            ),
-            CalendarEvent(
-                title: "Design Review",
-                startDate: date(dayOffset: 0, hour: 11, minute: 0),
-                endDate: date(dayOffset: 0, hour: 12, minute: 15),
-                location: "Studio Room B",
-                notes: "Review calendar typography, bilingual headers, and dark mode contrast.",
-                calendarId: "work"
-            ),
-            CalendarEvent(
-                title: "Evening Run",
-                startDate: date(dayOffset: 0, hour: 18, minute: 0),
-                endDate: date(dayOffset: 0, hour: 19, minute: 0),
-                location: "City Park Loop",
-                notes: "Easy 8 km recovery run.",
-                calendarId: "personal"
-            ),
-            CalendarEvent(
-                title: "Family Dinner",
-                startDate: date(dayOffset: 1, hour: 19, minute: 0),
-                endDate: date(dayOffset: 1, hour: 21, minute: 30),
-                location: "Home",
-                notes: "Weekend catch-up with family.",
-                calendarId: "family"
-            ),
-            CalendarEvent(
-                title: "Sprint Planning Deadline",
-                startDate: date(dayOffset: 2, hour: 0, minute: 0),
-                endDate: endOfDay(dayOffset: 2),
-                isAllDay: true,
-                notes: "Finalize roadmap milestones and release scope.",
-                calendarId: "important"
-            ),
-            CalendarEvent(
-                title: "Anna's Birthday",
-                startDate: date(dayOffset: 4, hour: 0, minute: 0),
-                endDate: endOfDay(dayOffset: 4),
-                isAllDay: true,
-                notes: "Pick up flowers and birthday card.",
-                calendarId: "birthdays",
-                recurrenceRule: RecurrenceRule(frequency: .yearly, interval: 1)
-            )
-        ]
     }
 }

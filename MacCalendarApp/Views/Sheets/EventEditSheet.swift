@@ -154,8 +154,7 @@ public struct EventEditSheet: View {
                 ?? defaultStart.addingTimeInterval(3600)
             let defaultCalendarId = store.localCalendars.first(where: { $0.isVisible })?.id
                 ?? store.localCalendars.first?.id
-                ?? store.calendars.first?.id
-                ?? "work"
+                ?? ""
 
             _title = State(initialValue: "")
             _location = State(initialValue: "")
