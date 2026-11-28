@@ -290,20 +290,11 @@ public struct MenuBarCalendarView: View {
     }
 
     private func openMainCalendarWindow() {
-        if let existingWindow = NSApp.windows.first(where: { window in
-            guard !(window is NSPanel), window.canBecomeMain else { return false }
-            let identifier = window.identifier?.rawValue ?? ""
-            return identifier.contains(AppWindowID.mainCalendar) || window.level == .normal
-        }) {
-            if existingWindow.isMiniaturized {
-                existingWindow.deminiaturize(nil)
-            }
-            existingWindow.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+        if let app = NSApp, AppDelegate.focusExistingMainWindow(in: app) {
             return
         }
 
         openWindow(id: AppWindowID.mainCalendar)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp?.activate()
     }
 }

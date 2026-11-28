@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import MacCalendarApp
@@ -412,5 +413,45 @@ struct CalendarStoreTests {
         store.searchQuery = "X-RAY"
         #expect(store.searchResults.count == 1)
         #expect(store.searchResults.first?.title == "Dentist Appointment")
+    }
+
+    @Test("AppDelegate.isEligibleMainWindow rejects non-keyable windows and panels")
+    func mainWindowEligibilityFiltering() {
+        final class NonKeyableWindow: NSWindow {
+            override var canBecomeMain: Bool { true }
+            override var canBecomeKey: Bool { false }
+        }
+
+        let nonKeyable = NonKeyableWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        #expect(AppDelegate.isEligibleMainWindow(nonKeyable) == false)
+
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled, .utilityWindow],
+            backing: .buffered,
+            defer: true
+        )
+        #expect(AppDelegate.isEligibleMainWindow(panel) == false)
+
+        let borderless = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        #expect(AppDelegate.isEligibleMainWindow(borderless) == false)
+
+        let standardWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: true
+        )
+        #expect(AppDelegate.isEligibleMainWindow(standardWindow) == true)
     }
 }

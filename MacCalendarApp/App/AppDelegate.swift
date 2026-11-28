@@ -53,45 +53,67 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Un-minimizes, focuses, or reopens the primary MacCalendar window and brings the app to the foreground.
-    public func showMainWindow(using application: NSApplication = NSApp) {
-        if let existingWindow = findMainCalendarWindow(in: application) {
-            if existingWindow.isMiniaturized {
-                existingWindow.deminiaturize(nil)
-            }
-            existingWindow.makeKeyAndOrderFront(nil)
-            application.activate(ignoringOtherApps: true)
+    public func showMainWindow(using application: NSApplication? = nil) {
+        guard let application = application ?? NSApp else { return }
+
+        if Self.focusExistingMainWindow(in: application) {
             return
         }
 
         reopenMainWindowAction?()
-        application.activate(ignoringOtherApps: true)
+        application.activate()
 
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
             await Task.yield()
-            if let createdWindow = self?.findMainCalendarWindow(in: application) {
-                if createdWindow.isMiniaturized {
-                    createdWindow.deminiaturize(nil)
-                }
-                createdWindow.makeKeyAndOrderFront(nil)
-            }
-            application.activate(ignoringOtherApps: true)
+            _ = Self.focusExistingMainWindow(in: application)
         }
     }
 
-    private func findMainCalendarWindow(in application: NSApplication) -> NSWindow? {
-        if let identified = application.windows.first(where: { window in
-            guard !(window is NSPanel), window.canBecomeMain else { return false }
-            let identifier = window.identifier?.rawValue ?? ""
-            return identifier.contains(AppWindowID.mainCalendar)
+    /// Finds, un-minimizes, and focuses an existing main calendar window if one is open.
+    @discardableResult
+    public static func focusExistingMainWindow(in application: NSApplication) -> Bool {
+        guard let existingWindow = findMainCalendarWindow(in: application) else {
+            return false
+        }
+        if existingWindow.isMiniaturized {
+            existingWindow.deminiaturize(nil)
+        }
+        if existingWindow.canBecomeKey {
+            existingWindow.makeKeyAndOrderFront(nil)
+        } else {
+            existingWindow.orderFront(nil)
+        }
+        application.activate()
+        return true
+    }
+
+    /// Locates an open or miniaturized `MacCalendar` window while excluding panels, menu-bar popovers,
+    /// closed windows, and non-keyable system backdrop windows (such as `_NSGlassEffectWindow`).
+    public static func findMainCalendarWindow(in application: NSApplication) -> NSWindow? {
+        let activeCandidates = application.windows.filter { window in
+            (window.isVisible || window.isMiniaturized) && isEligibleMainWindow(window)
+        }
+
+        if let identified = activeCandidates.first(where: { window in
+            window.identifier?.rawValue.contains(AppWindowID.mainCalendar) == true
         }) {
             return identified
         }
 
-        return application.windows.first { window in
-            !(window is NSPanel)
-                && window.canBecomeMain
-                && window.level == .normal
-                && window.contentViewController != nil
+        return activeCandidates.first { window in
+            window.level == .normal && window.contentViewController != nil
         }
+    }
+
+    public static func isEligibleMainWindow(_ window: NSWindow) -> Bool {
+        guard !(window is NSPanel),
+              window.canBecomeKey,
+              window.styleMask.contains(.titled) else {
+            return false
+        }
+        let className = NSStringFromClass(type(of: window))
+        return !className.contains("GlassEffect")
+            && !className.contains("MenuBarExtra")
+            && !className.contains("StatusBar")
     }
 }
