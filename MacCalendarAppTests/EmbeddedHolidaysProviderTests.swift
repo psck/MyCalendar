@@ -115,4 +115,56 @@ struct EmbeddedHolidaysProviderTests {
         store.deleteCalendar(id: EmbeddedHolidaysProvider.polandCalendarId)
         #expect(store.calendarItem(for: EmbeddedHolidaysProvider.polandCalendarId) != nil)
     }
+
+    @Test("UserCountry setting persists and drives matched-country local public holiday detection")
+    func userCountryHolidayMatchingAndPersistence() {
+        let id = UUID().uuidString
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacCalendarAppCountryTests-\(id)", isDirectory: true)
+        let fileURL = tempDir.appendingPathComponent("calendar-store.json", isDirectory: false)
+        let suiteName = "MacCalendarAppCountryTests.\(id)"
+        let userDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            userDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = CalendarStore(
+            persistence: PersistenceManager(fileURL: fileURL),
+            userDefaults: userDefaults,
+            seedSampleDataIfEmpty: false
+        )
+
+        let wigiliaDay = makeDate(year: 2026, month: 12, day: 24)
+        let ukBoxingSubDay = makeDate(year: 2026, month: 12, day: 28)
+
+        // Setting country to Poland matches Poland holidays only
+        store.userCountry = .poland
+        #expect(store.activeLocalHolidayCalendarId == EmbeddedHolidaysProvider.polandCalendarId)
+        let plHolidays = store.localPublicHolidays(on: wigiliaDay)
+        #expect(plHolidays.count == 1)
+        #expect(plHolidays.allSatisfy { store.isLocalPublicHoliday($0) })
+        #expect(store.localPublicHolidays(on: ukBoxingSubDay).isEmpty)
+
+        // Hiding Poland holiday calendar disables whole-day local holiday match
+        store.toggleCalendarVisibility(id: EmbeddedHolidaysProvider.polandCalendarId)
+        #expect(store.activeLocalHolidayCalendarId == nil)
+        #expect(store.localPublicHolidays(on: wigiliaDay).isEmpty)
+
+        // Switching to United Kingdom persists across reloads and matches UK holidays
+        store.userCountry = .unitedKingdom
+        let reloaded = CalendarStore(
+            persistence: PersistenceManager(fileURL: fileURL),
+            userDefaults: userDefaults,
+            seedSampleDataIfEmpty: false
+        )
+        #expect(reloaded.userCountry == .unitedKingdom)
+        #expect(reloaded.activeLocalHolidayCalendarId == EmbeddedHolidaysProvider.ukCalendarId)
+        #expect(reloaded.localPublicHolidays(on: ukBoxingSubDay).count == 1)
+
+        // Setting to .none disables whole-day matching
+        reloaded.userCountry = .none
+        #expect(reloaded.activeLocalHolidayCalendarId == nil)
+        #expect(reloaded.localPublicHolidays(on: ukBoxingSubDay).isEmpty)
+    }
 }

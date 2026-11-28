@@ -33,7 +33,7 @@ public struct MiniMonthView: View {
     public var body: some View {
         let cal = store.calendar
         let gridDates = makeGridDates(calendar: cal)
-        let eventDays = computeEventDays(for: gridDates, calendar: cal)
+        let dayFlags = computeDayFlags(for: gridDates, calendar: cal)
 
         VStack(alignment: .leading, spacing: isCompact ? 5 : 8) {
             if showHeader {
@@ -59,7 +59,8 @@ public struct MiniMonthView: View {
                         isCurrentMonth: cal.isDate(day, equalTo: displayedMonth, toGranularity: .month),
                         isToday: cal.isDateInToday(day),
                         isSelected: cal.isDate(day, inSameDayAs: store.selectedDate),
-                        hasEvents: eventDays.contains(day),
+                        hasEvents: dayFlags.eventDays.contains(day),
+                        isLocalHoliday: dayFlags.localHolidayDays.contains(day),
                         calendar: cal
                     )
                 }
@@ -123,6 +124,7 @@ public struct MiniMonthView: View {
         isToday: Bool,
         isSelected: Bool,
         hasEvents: Bool,
+        isLocalHoliday: Bool,
         calendar: Calendar
     ) -> some View {
         let dayNumber = calendar.component(.day, from: day)
@@ -152,6 +154,10 @@ public struct MiniMonthView: View {
                         Circle()
                             .strokeBorder(Color.accentColor, lineWidth: 1.25)
                             .frame(width: circleSize, height: circleSize)
+                    } else if isLocalHoliday {
+                        Circle()
+                            .fill(store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.22 : 0.11))
+                            .frame(width: circleSize, height: circleSize)
                     } else if isHovered {
                         Circle()
                             .fill(Color.primary.opacity(0.08))
@@ -161,14 +167,15 @@ public struct MiniMonthView: View {
                     Text("\(dayNumber)")
                         .font(.system(
                             size: isCompact ? 10 : 11,
-                            weight: (isToday || isSelected) ? .semibold : .regular
+                            weight: (isToday || isSelected || isLocalHoliday) ? .semibold : .regular
                         ))
                         .foregroundStyle(
                             dayForegroundStyle(
                                 isToday: isToday,
                                 isSelected: isSelected,
                                 isCurrentMonth: isCurrentMonth,
-                                isWeekend: isWeekend
+                                isWeekend: isWeekend,
+                                isLocalHoliday: isLocalHoliday
                             )
                         )
                 }
@@ -199,13 +206,17 @@ public struct MiniMonthView: View {
         isToday: Bool,
         isSelected: Bool,
         isCurrentMonth: Bool,
-        isWeekend: Bool
+        isWeekend: Bool,
+        isLocalHoliday: Bool
     ) -> Color {
         if isToday {
             return .white
         }
         if isSelected {
             return .accentColor
+        }
+        if isLocalHoliday {
+            return store.localHolidayHighlightColor.opacity(isCurrentMonth ? 1.0 : 0.5)
         }
         if !isCurrentMonth {
             return .secondary.opacity(0.4)
@@ -242,34 +253,44 @@ public struct MiniMonthView: View {
         }
     }
 
-    private func computeEventDays(for gridDates: [Date], calendar: Calendar) -> Set<Date> {
+    private func computeDayFlags(for gridDates: [Date], calendar: Calendar) -> (eventDays: Set<Date>, localHolidayDays: Set<Date>) {
         guard let firstDay = gridDates.first,
               let lastDay = gridDates.last,
               let gridEnd = calendar.date(byAdding: .day, value: 1, to: lastDay) else {
-            return []
+            return ([], [])
         }
 
         let occurrences = store.occurrences(in: DateInterval(start: firstDay, end: gridEnd))
-        guard !occurrences.isEmpty else { return [] }
+        guard !occurrences.isEmpty else { return ([], []) }
 
         var daysWithEvents: Set<Date> = []
+        var holidayDays: Set<Date> = []
         for occurrence in occurrences {
+            let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
             let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
             var cursor = startDay
 
             if occurrence.endDate <= occurrence.startDate {
                 if cursor < gridEnd {
-                    daysWithEvents.insert(cursor)
+                    if isLocalHoliday {
+                        holidayDays.insert(cursor)
+                    } else {
+                        daysWithEvents.insert(cursor)
+                    }
                 }
                 continue
             }
 
             while cursor < gridEnd && cursor < occurrence.endDate {
-                daysWithEvents.insert(cursor)
+                if isLocalHoliday {
+                    holidayDays.insert(cursor)
+                } else {
+                    daysWithEvents.insert(cursor)
+                }
                 guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
                 cursor = next
             }
         }
-        return daysWithEvents
+        return (daysWithEvents, holidayDays)
     }
 }

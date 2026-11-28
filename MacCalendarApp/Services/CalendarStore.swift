@@ -42,6 +42,12 @@ public final class CalendarStore {
         }
     }
 
+    public var userCountry: UserCountry {
+        didSet {
+            userDefaults.set(userCountry.rawValue, forKey: AppPreferences.userCountryKey)
+        }
+    }
+
     // MARK: - Sync & Error State
 
     public var syncingCalendarIds: Set<String> = []
@@ -80,7 +86,7 @@ public final class CalendarStore {
         persistence: PersistenceManager = PersistenceManager(),
         subscriptionService: SubscriptionService = SubscriptionService(),
         userDefaults: UserDefaults = .standard,
-        seedSampleDataIfEmpty: Bool = true
+        seedSampleDataIfEmpty: Bool = false
     ) {
         self.persistence = persistence
         self.subscriptionService = subscriptionService
@@ -112,6 +118,13 @@ public final class CalendarStore {
             self.appearance = .system
         }
 
+        if let storedCountry = userDefaults.string(forKey: AppPreferences.userCountryKey),
+           let parsedCountry = UserCountry(rawValue: storedCountry) {
+            self.userCountry = parsedCountry
+        } else {
+            self.userCountry = UserCountry.fromCurrentLocale()
+        }
+
         loadInitialState(seedSampleDataIfEmpty: seedSampleDataIfEmpty)
     }
 
@@ -139,6 +152,52 @@ public final class CalendarStore {
 
     public func color(forCalendarId id: String) -> Color {
         calendarItem(for: id)?.color ?? .accentColor
+    }
+
+    /// Calendar ID of the embedded public holiday calendar matching `userCountry` when enabled/visible.
+    public var activeLocalHolidayCalendarId: String? {
+        guard let holidayId = userCountry.holidayCalendarId,
+              visibleCalendarIds.contains(holidayId) else {
+            return nil
+        }
+        return holidayId
+    }
+
+    /// Color used for whole-day public holiday highlighting when `userCountry` matches an enabled holiday calendar.
+    public var localHolidayHighlightColor: Color {
+        guard let holidayId = activeLocalHolidayCalendarId else {
+            return .pink
+        }
+        return color(forCalendarId: holidayId)
+    }
+
+    /// Returns `true` when `occurrence` belongs to the user's matched, visible country public holiday calendar.
+    public func isLocalPublicHoliday(_ occurrence: EventOccurrence) -> Bool {
+        guard let activeId = activeLocalHolidayCalendarId else { return false }
+        return occurrence.calendarId == activeId
+    }
+
+    /// Returns matched-country public holiday occurrences falling on `date`.
+    public func localPublicHolidays(on date: Date) -> [EventOccurrence] {
+        guard let activeId = activeLocalHolidayCalendarId else { return [] }
+        return occurrences(on: date).filter { $0.calendarId == activeId }
+    }
+
+    /// Returns matched-country public holiday occurrences grouped by start-of-day across `range`.
+    public func localPublicHolidaysByDay(in range: DateInterval) -> [Date: [EventOccurrence]] {
+        guard let activeId = activeLocalHolidayCalendarId, range.end > range.start else {
+            return [:]
+        }
+        let cal = calendar
+        var grouped: [Date: [EventOccurrence]] = [:]
+        for event in embeddedEvents where event.calendarId == activeId {
+            let expanded = recurrenceExpander.occurrences(of: event, in: range, calendar: cal)
+            for occurrence in expanded {
+                let day = cal.startOfDay(for: occurrence.startDate)
+                grouped[day, default: []].append(occurrence)
+            }
+        }
+        return grouped
     }
 
     // MARK: - Query API
@@ -587,7 +646,7 @@ public final class CalendarStore {
     private func loadInitialState(seedSampleDataIfEmpty: Bool) {
         do {
             if let snapshot = try persistence.load() {
-                calendars = snapshot.calendars.isEmpty ? CalendarItem.defaults : snapshot.calendars
+                calendars = snapshot.calendars
                 events = snapshot.events
                 ensureEmbeddedHolidayCalendars()
                 return
@@ -596,9 +655,10 @@ public final class CalendarStore {
             lastErrorMessage = "Could not load saved calendar data: \(error.localizedDescription)"
         }
 
-        calendars = CalendarItem.defaults
+        calendars = []
         ensureEmbeddedHolidayCalendars()
         if seedSampleDataIfEmpty {
+            calendars.insert(contentsOf: CalendarItem.defaults, at: 0)
             events = Self.makeSampleEvents(referenceDate: Date(), calendar: calendar)
             persist()
         } else {

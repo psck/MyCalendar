@@ -17,7 +17,7 @@ public struct YearView: View {
         let cal = store.calendar
         let year = cal.component(.year, from: store.displayedDate)
         let zoom = store.zoomLevel
-        let eventCounts = computeYearEventCounts(year: year, calendar: cal)
+        let yearData = computeYearData(year: year, calendar: cal)
 
         VStack(spacing: 0) {
             // Year Header Bar
@@ -40,7 +40,8 @@ public struct YearView: View {
                             monthTile(
                                 year: year,
                                 monthNumber: monthNumber,
-                                eventCounts: eventCounts,
+                                eventCounts: yearData.eventCounts,
+                                holidaysByDay: yearData.localHolidays,
                                 zoom: zoom,
                                 calendar: cal
                             )
@@ -97,6 +98,7 @@ public struct YearView: View {
         year: Int,
         monthNumber: Int,
         eventCounts: [Date: Int],
+        holidaysByDay: [Date: [EventOccurrence]],
         zoom: Double,
         calendar: Calendar
     ) -> some View {
@@ -143,6 +145,7 @@ public struct YearView: View {
                 ForEach(Array(slots.enumerated()), id: \.offset) { index, optionalDay in
                     if let day = optionalDay {
                         let count = eventCounts[day] ?? 0
+                        let holidays = holidaysByDay[day] ?? []
                         let isToday = calendar.isDateInToday(day)
                         let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
                         let isWeekend = (index % 7) >= 5
@@ -150,6 +153,7 @@ public struct YearView: View {
                         yearDayCell(
                             day: day,
                             eventCount: count,
+                            localHolidays: holidays,
                             isToday: isToday,
                             isSelected: isSelected,
                             isWeekend: isWeekend,
@@ -184,6 +188,7 @@ public struct YearView: View {
     private func yearDayCell(
         day: Date,
         eventCount: Int,
+        localHolidays: [EventOccurrence],
         isToday: Bool,
         isSelected: Bool,
         isWeekend: Bool,
@@ -193,6 +198,15 @@ public struct YearView: View {
     ) -> some View {
         let dayNum = calendar.component(.day, from: day)
         let isHovered = hoveredDay == day
+        let isLocalHoliday = !localHolidays.isEmpty
+        let holidayTitle = localHolidays.map(\.title).joined(separator: " • ")
+        let helpText: String = {
+            let countText = eventCount == 0 ? "" : (eventCount == 1 ? "1 event" : "\(eventCount) events")
+            if isLocalHoliday && !countText.isEmpty {
+                return "\(holidayTitle) • \(countText)"
+            }
+            return isLocalHoliday ? holidayTitle : countText
+        }()
 
         VStack(spacing: 1) {
             ZStack {
@@ -207,6 +221,10 @@ public struct YearView: View {
                     Circle()
                         .strokeBorder(Color.accentColor, lineWidth: 1.25)
                         .frame(width: cellSize, height: cellSize)
+                } else if isLocalHoliday {
+                    RoundedRectangle(cornerRadius: cellSize * 0.3, style: .continuous)
+                        .fill(store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.34 : 0.22))
+                        .frame(width: cellSize, height: cellSize)
                 } else if eventCount > 0 {
                     RoundedRectangle(cornerRadius: cellSize * 0.3, style: .continuous)
                         .fill(densityFill(for: eventCount))
@@ -220,13 +238,14 @@ public struct YearView: View {
                 Text("\(dayNum)")
                     .font(.system(
                         size: dayFontSize,
-                        weight: (isToday || isSelected || eventCount > 0) ? .semibold : .regular
+                        weight: (isToday || isSelected || isLocalHoliday || eventCount > 0) ? .semibold : .regular
                     ))
                     .foregroundStyle(
                         dayForegroundColor(
                             isToday: isToday,
                             isSelected: isSelected,
-                            isWeekend: isWeekend
+                            isWeekend: isWeekend,
+                            isLocalHoliday: isLocalHoliday
                         )
                     )
             }
@@ -239,7 +258,7 @@ public struct YearView: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .help(eventCount == 0 ? "" : (eventCount == 1 ? "1 event" : "\(eventCount) events"))
+        .help(helpText)
         .onHover { hovering in
             if hovering {
                 hoveredDay = day
@@ -272,9 +291,10 @@ public struct YearView: View {
         }
     }
 
-    private func dayForegroundColor(isToday: Bool, isSelected: Bool, isWeekend: Bool) -> Color {
+    private func dayForegroundColor(isToday: Bool, isSelected: Bool, isWeekend: Bool, isLocalHoliday: Bool) -> Color {
         if isToday { return .white }
         if isSelected { return .accentColor }
+        if isLocalHoliday { return store.localHolidayHighlightColor }
         return isWeekend ? .secondary : .primary
     }
 
@@ -299,33 +319,46 @@ public struct YearView: View {
         return slots
     }
 
-    private func computeYearEventCounts(year: Int, calendar: Calendar) -> [Date: Int] {
+    private func computeYearData(
+        year: Int,
+        calendar: Calendar
+    ) -> (eventCounts: [Date: Int], localHolidays: [Date: [EventOccurrence]]) {
         guard let yearStart = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
               let yearEnd = calendar.date(from: DateComponents(year: year + 1, month: 1, day: 1)) else {
-            return [:]
+            return ([:], [:])
         }
 
         let occurrences = store.occurrences(in: DateInterval(start: yearStart, end: yearEnd))
-        guard !occurrences.isEmpty else { return [:] }
+        guard !occurrences.isEmpty else { return ([:], [:]) }
 
         var counts: [Date: Int] = [:]
+        var holidays: [Date: [EventOccurrence]] = [:]
         for occurrence in occurrences {
+            let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
             let startDay = max(calendar.startOfDay(for: occurrence.startDate), yearStart)
             var cursor = startDay
 
             if occurrence.endDate <= occurrence.startDate {
                 if cursor < yearEnd {
-                    counts[cursor, default: 0] += 1
+                    if isLocalHoliday {
+                        holidays[cursor, default: []].append(occurrence)
+                    } else {
+                        counts[cursor, default: 0] += 1
+                    }
                 }
                 continue
             }
 
             while cursor < yearEnd && cursor < occurrence.endDate {
-                counts[cursor, default: 0] += 1
+                if isLocalHoliday {
+                    holidays[cursor, default: []].append(occurrence)
+                } else {
+                    counts[cursor, default: 0] += 1
+                }
                 guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
                 cursor = nextDay
             }
         }
-        return counts
+        return (counts, holidays)
     }
 }

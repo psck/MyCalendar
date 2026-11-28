@@ -29,13 +29,19 @@ public struct WeekView: View {
             weekTitleHeader(calendar: cal, zoom: zoom)
 
             // 7-Column Weekday + Date Badge Bar
-            dayColumnHeaders(weekDays: weekDays, calendar: cal)
+            dayColumnHeaders(weekDays: weekDays, holidaysByDay: dayData.localHolidays, calendar: cal)
 
             Divider()
 
             // Sticky All-Day Strip
             if hasAnyAllDay {
-                allDayStrip(weekDays: weekDays, allDayByDay: dayData.allDay, zoom: zoom, calendar: cal)
+                allDayStrip(
+                    weekDays: weekDays,
+                    allDayByDay: dayData.allDay,
+                    holidaysByDay: dayData.localHolidays,
+                    zoom: zoom,
+                    calendar: cal
+                )
                 Divider()
             }
 
@@ -45,6 +51,7 @@ public struct WeekView: View {
                     timelineBody(
                         weekDays: weekDays,
                         timedByDay: dayData.timed,
+                        holidaysByDay: dayData.localHolidays,
                         hourHeight: hourHeight,
                         zoom: zoom,
                         calendar: cal
@@ -82,7 +89,11 @@ public struct WeekView: View {
     }
 
     @ViewBuilder
-    private func dayColumnHeaders(weekDays: [Date], calendar: Calendar) -> some View {
+    private func dayColumnHeaders(
+        weekDays: [Date],
+        holidaysByDay: [Date: [EventOccurrence]],
+        calendar: Calendar
+    ) -> some View {
         HStack(spacing: 0) {
             Color.clear
                 .frame(width: gutterWidth)
@@ -91,13 +102,22 @@ public struct WeekView: View {
                 let isToday = calendar.isDateInToday(day)
                 let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
                 let isWeekend = index >= 5
+                let holidays = holidaysByDay[day] ?? []
+                let isLocalHoliday = !holidays.isEmpty
+                let holidayTitle = holidays.map(\.title).joined(separator: " • ")
                 let dayNum = calendar.component(.day, from: day)
                 let weekdayAbbr = BilingualDateFormatter.weekdayAbbreviation(for: day, calendar: calendar)
 
                 VStack(spacing: 4) {
                     Text(weekdayAbbr)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isToday ? Color.red : (isWeekend ? Color.secondary.opacity(0.8) : Color.secondary))
+                        .foregroundStyle(
+                            isToday
+                                ? Color.red
+                                : (isLocalHoliday
+                                    ? store.localHolidayHighlightColor
+                                    : (isWeekend ? Color.secondary.opacity(0.8) : Color.secondary))
+                        )
                         .tracking(0.4)
 
                     ZStack {
@@ -115,13 +135,33 @@ public struct WeekView: View {
                         }
 
                         Text("\(dayNum)")
-                            .font(.system(size: 13.5, weight: (isToday || isSelected) ? .bold : .medium))
-                            .foregroundStyle(isToday ? .white : (isSelected ? Color.accentColor : .primary))
+                            .font(.system(size: 13.5, weight: (isToday || isSelected || isLocalHoliday) ? .bold : .medium))
+                            .foregroundStyle(
+                                isToday
+                                    ? .white
+                                    : (isSelected
+                                        ? Color.accentColor
+                                        : (isLocalHoliday ? store.localHolidayHighlightColor : .primary))
+                            )
+                    }
+
+                    if isLocalHoliday {
+                        Text(holidayTitle)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(store.localHolidayHighlightColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 4)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-                .background(isWeekend ? weekendTint : Color.clear)
+                .background(
+                    isLocalHoliday
+                        ? localHolidayColumnTint
+                        : (isWeekend ? weekendTint : Color.clear)
+                )
+                .help(isLocalHoliday ? holidayTitle : "")
                 .contentShape(Rectangle())
                 .highPriorityGesture(
                     TapGesture(count: 2).onEnded {
@@ -141,6 +181,7 @@ public struct WeekView: View {
     private func allDayStrip(
         weekDays: [Date],
         allDayByDay: [Date: [EventOccurrence]],
+        holidaysByDay: [Date: [EventOccurrence]],
         zoom: Double,
         calendar: Calendar
     ) -> some View {
@@ -161,6 +202,7 @@ public struct WeekView: View {
                     ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
                         let items = allDayByDay[day] ?? []
                         let isWeekend = index >= 5
+                        let isLocalHoliday = !(holidaysByDay[day] ?? []).isEmpty
 
                         VStack(alignment: .leading, spacing: 3) {
                             ForEach(items) { occurrence in
@@ -170,7 +212,11 @@ public struct WeekView: View {
                         .padding(.horizontal, 3)
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, minHeight: stripHeight, alignment: .topLeading)
-                        .background(isWeekend ? weekendTint : Color.clear)
+                        .background(
+                            isLocalHoliday
+                                ? localHolidayColumnTint
+                                : (isWeekend ? weekendTint : Color.clear)
+                        )
                         .overlay(alignment: .leading) {
                             Rectangle()
                                 .fill(Color(NSColor.separatorColor).opacity(0.55))
@@ -249,6 +295,7 @@ public struct WeekView: View {
     private func timelineBody(
         weekDays: [Date],
         timedByDay: [Date: [EventOccurrence]],
+        holidaysByDay: [Date: [EventOccurrence]],
         hourHeight: CGFloat,
         zoom: Double,
         calendar: Calendar
@@ -301,6 +348,7 @@ public struct WeekView: View {
                         ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
                             let isWeekend = index >= 5
                             let isToday = (index == todayIndex)
+                            let isLocalHoliday = !(holidaysByDay[day] ?? []).isEmpty
                             let layouts = TimelineLayoutHelper.layout(
                                 occurrences: timedByDay[day] ?? [],
                                 on: day,
@@ -315,6 +363,7 @@ public struct WeekView: View {
                                 zoom: zoom,
                                 isWeekend: isWeekend,
                                 isToday: isToday,
+                                isLocalHoliday: isLocalHoliday,
                                 nowY: isToday ? nowY : nil,
                                 calendar: calendar
                             )
@@ -337,12 +386,15 @@ public struct WeekView: View {
         zoom: Double,
         isWeekend: Bool,
         isToday: Bool,
+        isLocalHoliday: Bool,
         nowY: CGFloat?,
         calendar: Calendar
     ) -> some View {
         ZStack(alignment: .topLeading) {
             // Background Tint
-            if isToday {
+            if isLocalHoliday {
+                localHolidayColumnTint
+            } else if isToday {
                 Color.accentColor.opacity(colorScheme == .dark ? 0.05 : 0.03)
             } else if isWeekend {
                 weekendTint
@@ -532,6 +584,10 @@ public struct WeekView: View {
         colorScheme == .dark ? Color.white.opacity(0.03) : Color.black.opacity(0.022)
     }
 
+    private var localHolidayColumnTint: Color {
+        store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.14 : 0.09)
+    }
+
     private func openNewEvent(on day: Date, hour: Int, calendar: Calendar) {
         store.selectedDate = day
         let initialDate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
@@ -558,24 +614,28 @@ public struct WeekView: View {
     private func computeWeekData(
         for weekDays: [Date],
         calendar: Calendar
-    ) -> (allDay: [Date: [EventOccurrence]], timed: [Date: [EventOccurrence]]) {
+    ) -> (allDay: [Date: [EventOccurrence]], timed: [Date: [EventOccurrence]], localHolidays: [Date: [EventOccurrence]]) {
         guard let firstDay = weekDays.first,
               let lastDay = weekDays.last,
               let weekEnd = calendar.date(byAdding: .day, value: 1, to: lastDay) else {
-            return ([:], [:])
+            return ([:], [:], [:])
         }
 
         let occurrences = store.occurrences(in: DateInterval(start: firstDay, end: weekEnd))
         var allDay: [Date: [EventOccurrence]] = [:]
         var timed: [Date: [EventOccurrence]] = [:]
+        var localHolidays: [Date: [EventOccurrence]] = [:]
 
         for occurrence in occurrences {
+            let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
             let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
             var cursor = startDay
 
             if occurrence.endDate <= occurrence.startDate {
                 if cursor < weekEnd {
-                    if occurrence.isAllDay {
+                    if isLocalHoliday {
+                        localHolidays[cursor, default: []].append(occurrence)
+                    } else if occurrence.isAllDay {
                         allDay[cursor, default: []].append(occurrence)
                     } else {
                         timed[cursor, default: []].append(occurrence)
@@ -585,7 +645,9 @@ public struct WeekView: View {
             }
 
             while cursor < weekEnd && cursor < occurrence.endDate {
-                if occurrence.isAllDay {
+                if isLocalHoliday {
+                    localHolidays[cursor, default: []].append(occurrence)
+                } else if occurrence.isAllDay {
                     allDay[cursor, default: []].append(occurrence)
                 } else {
                     timed[cursor, default: []].append(occurrence)
@@ -595,6 +657,6 @@ public struct WeekView: View {
             }
         }
 
-        return (allDay, timed)
+        return (allDay, timed, localHolidays)
     }
 }

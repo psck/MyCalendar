@@ -196,6 +196,11 @@ public struct ContentView: View {
 
             appearanceMenu
 
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .help("Settings (⌘,)")
+
             if !store.subscribedCalendars.isEmpty {
                 subscriptionRefreshButton
             }

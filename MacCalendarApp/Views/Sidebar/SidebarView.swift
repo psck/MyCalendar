@@ -72,8 +72,8 @@ public struct SidebarView: View {
 
                 Spacer()
 
-                Button {
-                    store.isPresentingNewCalendarSheet = true
+                Menu {
+                    addCalendarMenuItems
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .medium))
@@ -81,23 +81,54 @@ public struct SidebarView: View {
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("New Calendar")
-                .accessibilityLabel("New Calendar")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Add Calendar")
+                .accessibilityLabel("Add Calendar")
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 2)
 
-            ForEach(store.localCalendars) { calendarItem in
-                localCalendarRow(calendarItem)
+            if store.localCalendars.isEmpty {
+                Text("No local calendars")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(store.localCalendars) { calendarItem in
+                    localCalendarRow(calendarItem)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var addCalendarMenuItems: some View {
+        Button {
+            store.editingCalendar = nil
+            store.isPresentingNewCalendarSheet = true
+        } label: {
+            Label("New Local Calendar…", systemImage: "calendar.badge.plus")
+        }
+
+        Button {
+            store.isPresentingFileImporter = true
+        } label: {
+            Label("Import iCal File (.ics)…", systemImage: "square.and.arrow.down")
+        }
+
+        Button {
+            store.isPresentingSubscribeSheet = true
+        } label: {
+            Label("Subscribe to iCal URL…", systemImage: "link.badge.plus")
         }
     }
 
     @ViewBuilder
     private func localCalendarRow(_ item: CalendarItem) -> some View {
         let isHovered = hoveredCalendarId == item.id
-        let canDelete = store.localCalendars.count > 1
 
         HStack(spacing: 8) {
             calendarCheckbox(item)
@@ -142,11 +173,9 @@ public struct SidebarView: View {
                 store.toggleCalendarVisibility(id: item.id)
             }
 
-            if canDelete {
-                Divider()
-                Button("Delete Calendar", role: .destructive) {
-                    store.deleteCalendar(id: item.id)
-                }
+            Divider()
+            Button("Delete Calendar", role: .destructive) {
+                store.deleteCalendar(id: item.id)
             }
         }
     }
@@ -410,10 +439,10 @@ public struct SidebarView: View {
 
     private var footerBar: some View {
         VStack(spacing: 6) {
-            Button {
-                store.isPresentingNewCalendarSheet = true
+            Menu {
+                addCalendarMenuItems
             } label: {
-                Label("New Calendar", systemImage: "plus")
+                Label("Add Calendar", systemImage: "plus")
                     .font(.system(size: 12, weight: .medium))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
@@ -423,45 +452,8 @@ public struct SidebarView: View {
                             .fill(Color.primary.opacity(0.06))
                     )
             }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 6) {
-                Button {
-                    store.isPresentingFileImporter = true
-                } label: {
-                    Label("Import .ics", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Import events from an .ics file")
-
-                Button {
-                    store.isPresentingSubscribeSheet = true
-                } label: {
-                    Label("Subscribe URL", systemImage: "link.badge.plus")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Subscribe to a remote iCal URL")
-            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)

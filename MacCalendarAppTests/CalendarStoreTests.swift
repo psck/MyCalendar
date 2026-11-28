@@ -39,13 +39,22 @@ struct CalendarStoreTests {
             self.userDefaults = UserDefaults(suiteName: suiteName)!
         }
 
-        func makeStore(subscriptionService: SubscriptionService = SubscriptionService()) -> CalendarStore {
-            CalendarStore(
+        func makeStore(
+            subscriptionService: SubscriptionService = SubscriptionService(),
+            seedDefaultLocalCalendars: Bool = true
+        ) -> CalendarStore {
+            let store = CalendarStore(
                 persistence: PersistenceManager(fileURL: fileURL),
                 subscriptionService: subscriptionService,
                 userDefaults: userDefaults,
                 seedSampleDataIfEmpty: false
             )
+            if seedDefaultLocalCalendars && store.localCalendars.isEmpty {
+                for item in CalendarItem.defaults {
+                    store.addCalendar(item)
+                }
+            }
+            return store
         }
 
         func cleanup() {
@@ -413,6 +422,17 @@ struct CalendarStoreTests {
         store.searchQuery = "X-RAY"
         #expect(store.searchResults.count == 1)
         #expect(store.searchResults.first?.title == "Dentist Appointment")
+    }
+
+    @Test("Fresh CalendarStore does not add default local calendars")
+    func freshStoreHasNoDefaultLocalCalendars() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore(seedDefaultLocalCalendars: false)
+        #expect(store.localCalendars.isEmpty)
+        #expect(store.embeddedCalendars.count == 3)
+        #expect(store.events.isEmpty)
     }
 
     @Test("AppDelegate.isEligibleMainWindow rejects non-keyable windows and panels")

@@ -127,6 +127,11 @@ struct MyApp: App {
         }
 
         #if os(macOS)
+        Settings {
+            SettingsView(store: store)
+                .preferredColorScheme(store.appearance.colorScheme)
+        }
+
         MenuBarExtra {
             MenuBarCalendarView(store: store)
                 .preferredColorScheme(store.appearance.colorScheme)

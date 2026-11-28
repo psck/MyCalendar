@@ -22,8 +22,11 @@ public struct DayView: View {
         let cal = store.calendar
         let day = cal.startOfDay(for: store.displayedDate)
         let allOccurrences = store.occurrences(on: day)
-        let allDayEvents = allOccurrences.filter(\.isAllDay)
-        let timedEvents = allOccurrences.filter { !$0.isAllDay }
+        let localHolidays = allOccurrences.filter { store.isLocalPublicHoliday($0) }
+        let regularOccurrences = allOccurrences.filter { !store.isLocalPublicHoliday($0) }
+        let allDayEvents = regularOccurrences.filter(\.isAllDay)
+        let timedEvents = regularOccurrences.filter { !$0.isAllDay }
+        let isLocalHoliday = !localHolidays.isEmpty
         let layouts = TimelineLayoutHelper.layout(
             occurrences: timedEvents,
             on: day,
@@ -41,7 +44,8 @@ public struct DayView: View {
                 VStack(spacing: 0) {
                     dayHeader(
                         day: day,
-                        totalCount: allOccurrences.count,
+                        totalCount: regularOccurrences.count,
+                        localHolidays: localHolidays,
                         canShowAgenda: canShowAgenda,
                         zoom: zoom,
                         calendar: cal
@@ -59,6 +63,7 @@ public struct DayView: View {
                             timelineContent(
                                 day: day,
                                 layouts: layouts,
+                                isLocalHoliday: isLocalHoliday,
                                 hourHeight: hourHeight,
                                 zoom: zoom,
                                 calendar: cal
@@ -82,7 +87,8 @@ public struct DayView: View {
 
                     agendaPanel(
                         day: day,
-                        occurrences: allOccurrences,
+                        occurrences: regularOccurrences,
+                        localHolidays: localHolidays,
                         calendar: cal
                     )
                     .frame(width: agendaPanelWidth)
@@ -98,18 +104,20 @@ public struct DayView: View {
     private func dayHeader(
         day: Date,
         totalCount: Int,
+        localHolidays: [EventOccurrence],
         canShowAgenda: Bool,
         zoom: Double,
         calendar: Calendar
     ) -> some View {
         let isToday = calendar.isDateInToday(day)
+        let isLocalHoliday = !localHolidays.isEmpty
 
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(BilingualDateFormatter.bilingualDayTitle(for: day, calendar: calendar))
                         .font(.system(size: max(15.5, min(24, 19.5 * zoom)), weight: .bold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(isLocalHoliday && !isToday ? store.localHolidayHighlightColor : .primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.78)
 
@@ -120,6 +128,23 @@ public struct DayView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(Color.red))
+                    }
+
+                    if isLocalHoliday {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(localHolidays.map(\.title).joined(separator: " • "))
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(store.localHolidayHighlightColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                        )
                     }
                 }
 
@@ -149,6 +174,11 @@ public struct DayView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .background(
+            isLocalHoliday
+                ? store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.13 : 0.08)
+                : Color.clear
+        )
     }
 
     // MARK: - Sticky All-Day Strip
@@ -238,6 +268,7 @@ public struct DayView: View {
     private func timelineContent(
         day: Date,
         layouts: [TimelineEventLayout],
+        isLocalHoliday: Bool,
         hourHeight: CGFloat,
         zoom: Double,
         calendar: Calendar
@@ -284,6 +315,10 @@ public struct DayView: View {
 
                 // Day Timeline Column
                 ZStack(alignment: .topLeading) {
+                    if isLocalHoliday {
+                        store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.11 : 0.07)
+                    }
+
                     // Hour & Half-Hour Interactive Slots
                     VStack(spacing: 0) {
                         ForEach(0..<24, id: \.self) { hour in
@@ -493,6 +528,7 @@ public struct DayView: View {
     private func agendaPanel(
         day: Date,
         occurrences: [EventOccurrence],
+        localHolidays: [EventOccurrence],
         calendar: Calendar
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -504,6 +540,14 @@ public struct DayView: View {
                 Text(BilingualDateFormatter.bilingualShortDayHeader(for: day, calendar: calendar))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+
+                if !localHolidays.isEmpty {
+                    Text(localHolidays.map(\.title).joined(separator: " • "))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(store.localHolidayHighlightColor)
+                        .lineLimit(2)
+                        .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)

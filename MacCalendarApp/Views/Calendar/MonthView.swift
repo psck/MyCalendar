@@ -18,7 +18,7 @@ public struct MonthView: View {
     public var body: some View {
         let cal = store.calendar
         let weeks = makeWeeks(for: store.displayedDate, calendar: cal)
-        let eventsByDay = computeOccurrencesByDay(for: weeks, calendar: cal)
+        let gridData = computeMonthData(for: weeks, calendar: cal)
         let zoom = store.zoomLevel
 
         VStack(spacing: 0) {
@@ -43,7 +43,8 @@ public struct MonthView: View {
                     ScrollView(.vertical) {
                         monthGridContent(
                             weeks: weeks,
-                            eventsByDay: eventsByDay,
+                            eventsByDay: gridData.events,
+                            holidaysByDay: gridData.localHolidays,
                             rowHeight: rowHeight,
                             zoom: zoom,
                             calendar: cal
@@ -52,7 +53,8 @@ public struct MonthView: View {
                 } else {
                     monthGridContent(
                         weeks: weeks,
-                        eventsByDay: eventsByDay,
+                        eventsByDay: gridData.events,
+                        holidaysByDay: gridData.localHolidays,
                         rowHeight: rowHeight,
                         zoom: zoom,
                         calendar: cal
@@ -101,6 +103,7 @@ public struct MonthView: View {
     private func monthGridContent(
         weeks: [[Date]],
         eventsByDay: [Date: [EventOccurrence]],
+        holidaysByDay: [Date: [EventOccurrence]],
         rowHeight: CGFloat,
         zoom: Double,
         calendar: Calendar
@@ -112,6 +115,7 @@ public struct MonthView: View {
                         dayCell(
                             for: day,
                             occurrences: eventsByDay[day] ?? [],
+                            localHolidays: holidaysByDay[day] ?? [],
                             isWeekend: colIndex >= 5,
                             isCurrentMonth: calendar.isDate(day, equalTo: store.displayedDate, toGranularity: .month),
                             isToday: calendar.isDateInToday(day),
@@ -148,6 +152,7 @@ public struct MonthView: View {
     private func dayCell(
         for day: Date,
         occurrences: [EventOccurrence],
+        localHolidays: [EventOccurrence],
         isWeekend: Bool,
         isCurrentMonth: Bool,
         isToday: Bool,
@@ -156,6 +161,8 @@ public struct MonthView: View {
         zoom: Double,
         calendar: Calendar
     ) -> some View {
+        let isLocalHoliday = !localHolidays.isEmpty
+        let holidayTitle = localHolidays.map(\.title).joined(separator: " • ")
         let dayNumber = calendar.component(.day, from: day)
         let dayFontSize = max(10.5, min(18.0, 12.5 * zoom))
         let eventFontSize = max(9.5, min(16.0, 11.0 * zoom))
@@ -186,6 +193,13 @@ public struct MonthView: View {
                         .font(.system(size: max(9.5, dayFontSize - 1.5), weight: .semibold))
                         .foregroundStyle(isCurrentMonth ? .secondary : .tertiary)
                         .lineLimit(1)
+                } else if isLocalHoliday {
+                    Text(holidayTitle)
+                        .font(.system(size: max(9.0, dayFontSize - 2.0), weight: .semibold))
+                        .foregroundStyle(store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.95 : 0.6))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(holidayTitle)
                 }
 
                 Spacer(minLength: 2)
@@ -205,12 +219,13 @@ public struct MonthView: View {
                     }
 
                     Text("\(dayNumber)")
-                        .font(.system(size: dayFontSize, weight: (isToday || isSelected) ? .semibold : .regular))
+                        .font(.system(size: dayFontSize, weight: (isToday || isSelected || isLocalHoliday) ? .semibold : .regular))
                         .foregroundStyle(
                             dayNumberColor(
                                 isToday: isToday,
                                 isSelected: isSelected,
-                                isCurrentMonth: isCurrentMonth
+                                isCurrentMonth: isCurrentMonth,
+                                isLocalHoliday: isLocalHoliday
                             )
                         )
                 }
@@ -267,9 +282,11 @@ public struct MonthView: View {
                 isWeekend: isWeekend,
                 isToday: isToday,
                 isSelected: isSelected,
-                isCurrentMonth: isCurrentMonth
+                isCurrentMonth: isCurrentMonth,
+                isLocalHoliday: isLocalHoliday
             )
         )
+        .help(isLocalHoliday ? holidayTitle : "")
         .contentShape(Rectangle())
         .highPriorityGesture(
             TapGesture(count: 2).onEnded {
@@ -496,8 +513,18 @@ public struct MonthView: View {
         isWeekend: Bool,
         isToday: Bool,
         isSelected: Bool,
-        isCurrentMonth: Bool
+        isCurrentMonth: Bool,
+        isLocalHoliday: Bool
     ) -> Color {
+        if isLocalHoliday {
+            let opacity: Double
+            if !isCurrentMonth {
+                opacity = colorScheme == .dark ? 0.09 : 0.06
+            } else {
+                opacity = colorScheme == .dark ? 0.18 : 0.12
+            }
+            return store.localHolidayHighlightColor.opacity(opacity)
+        }
         if isToday {
             return Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.05)
         }
@@ -513,9 +540,12 @@ public struct MonthView: View {
         return Color.clear
     }
 
-    private func dayNumberColor(isToday: Bool, isSelected: Bool, isCurrentMonth: Bool) -> Color {
+    private func dayNumberColor(isToday: Bool, isSelected: Bool, isCurrentMonth: Bool, isLocalHoliday: Bool) -> Color {
         if isToday { return .white }
         if isSelected { return .accentColor }
+        if isLocalHoliday {
+            return store.localHolidayHighlightColor.opacity(isCurrentMonth ? 1.0 : 0.55)
+        }
         return isCurrentMonth ? .primary : .secondary.opacity(0.45)
     }
 
@@ -565,32 +595,42 @@ public struct MonthView: View {
         return weeks
     }
 
-    private func computeOccurrencesByDay(
+    private func computeMonthData(
         for weeks: [[Date]],
         calendar: Calendar
-    ) -> [Date: [EventOccurrence]] {
+    ) -> (events: [Date: [EventOccurrence]], localHolidays: [Date: [EventOccurrence]]) {
         guard let firstDay = weeks.first?.first,
               let lastDay = weeks.last?.last,
               let gridEnd = calendar.date(byAdding: .day, value: 1, to: lastDay) else {
-            return [:]
+            return ([:], [:])
         }
 
         let allOccurrences = store.occurrences(in: DateInterval(start: firstDay, end: gridEnd))
         var buckets: [Date: [EventOccurrence]] = [:]
+        var holidayBuckets: [Date: [EventOccurrence]] = [:]
 
         for occurrence in allOccurrences {
+            let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
             let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
             var cursor = startDay
 
             if occurrence.endDate <= occurrence.startDate {
                 if cursor < gridEnd {
-                    buckets[cursor, default: []].append(occurrence)
+                    if isLocalHoliday {
+                        holidayBuckets[cursor, default: []].append(occurrence)
+                    } else {
+                        buckets[cursor, default: []].append(occurrence)
+                    }
                 }
                 continue
             }
 
             while cursor < gridEnd && cursor < occurrence.endDate {
-                buckets[cursor, default: []].append(occurrence)
+                if isLocalHoliday {
+                    holidayBuckets[cursor, default: []].append(occurrence)
+                } else {
+                    buckets[cursor, default: []].append(occurrence)
+                }
                 guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
                 cursor = nextDay
             }
@@ -608,6 +648,6 @@ public struct MonthView: View {
             }
         }
 
-        return buckets
+        return (buckets, holidayBuckets)
     }
 }
