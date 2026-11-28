@@ -1,0 +1,63 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Xcode & Build Artifacts
+build/
+DerivedData/
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.app
+*.appex
+*.xcarchive
+*.xcresult
+*.xcactivitylog
+*.dmg
+*.pkg
+*.zip
+*.o
+*.a
+*.dylib
+*.framework
+*.xcframework
+timeline.xctimeline
+playground.xcworkspace
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+Package.pins
+
+# Code Coverage & Profiling
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+*.coverage
+
+# Playgrounds & Local Scratch
+*.playground/timeline.xctimeline
+*.log
+
+# IDE / Editors
+.idea/
+.vscode/
+*.swp
+*~
