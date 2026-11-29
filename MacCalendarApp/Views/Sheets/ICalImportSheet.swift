@@ -216,7 +216,7 @@ public struct ICalImportSheet: View {
                         }
                     }
 
-                    colorSwatchGrid
+                    ColorSwatchGrid(selection: $newCalendarHexColor)
                 }
                 .padding(.vertical, 4)
 
@@ -247,43 +247,6 @@ public struct ICalImportSheet: View {
         CalendarItem.colorPalette.first(where: {
             $0.hex.caseInsensitiveCompare(newCalendarHexColor) == .orderedSame
         })?.name ?? "Custom"
-    }
-
-    private var colorSwatchGrid: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 6)
-
-        return LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(CalendarItem.colorPalette, id: \.hex) { swatch in
-                let isSelected = newCalendarHexColor.caseInsensitiveCompare(swatch.hex) == .orderedSame
-                Button {
-                    newCalendarHexColor = swatch.hex
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color(hex: swatch.hex))
-                            .frame(width: 24, height: 24)
-
-                        if isSelected {
-                            Circle()
-                                .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
-                                .frame(width: 20, height: 20)
-                            Image(systemName: "checkmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .padding(3)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(isSelected ? Color(hex: swatch.hex) : .clear, lineWidth: 2)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(swatch.name)
-                .accessibilityLabel(swatch.name)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-            }
-        }
     }
 
     private func performImport() {

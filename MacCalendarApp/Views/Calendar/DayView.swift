@@ -109,7 +109,7 @@ public struct DayView: View {
         zoom: Double,
         calendar: Calendar
     ) -> some View {
-        let isToday = calendar.isDateInToday(day)
+        let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
         let isLocalHoliday = !localHolidays.isEmpty
 
         HStack(alignment: .center, spacing: 10) {
@@ -274,7 +274,7 @@ public struct DayView: View {
         calendar: Calendar
     ) -> some View {
         let totalHeight = hourHeight * 24.0
-        let isToday = calendar.isDateInToday(day)
+        let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
 
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let now = context.date
@@ -598,6 +598,7 @@ public struct DayView: View {
                     .foregroundStyle(Color.accentColor)
             }
             .buttonStyle(.plain)
+            .disabled(store.isReadOnly)
             .padding(12)
         }
         .background(Color(NSColor.controlBackgroundColor).opacity(0.4))
@@ -706,10 +707,7 @@ public struct DayView: View {
 
     private func openNewEvent(on day: Date, hour: Int, calendar: Calendar) {
         store.selectedDate = day
-        let initialDate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
-        store.newEventInitialDate = initialDate
-        store.editingEvent = nil
-        store.isPresentingNewEventSheet = true
+        store.presentNewEventSheet(initialDate: calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day)
     }
 
     private func currentMinutesOfDay(for date: Date, calendar: Calendar) -> Double {

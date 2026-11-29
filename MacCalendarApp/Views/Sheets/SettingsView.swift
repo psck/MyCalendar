@@ -28,6 +28,18 @@ public struct SettingsView: View {
                 .foregroundStyle(.secondary)
             }
 
+            Section {
+                Toggle("Read-Only Mode", isOn: $store.isReadOnly)
+            } header: {
+                Text("Editing")
+            } footer: {
+                Text(
+                    "Prevents creating, editing, deleting, and importing events and invites, and changing calendars. Subscribed calendars still refresh."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
             Section("Appearance & View") {
                 Picker("Appearance", selection: Binding(
                     get: { store.appearance },
@@ -57,6 +69,6 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440, height: 270)
+        .frame(width: 440, height: 390)
     }
 }

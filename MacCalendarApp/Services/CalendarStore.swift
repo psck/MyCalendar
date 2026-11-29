@@ -2,6 +2,20 @@ import Foundation
 import Observation
 import SwiftUI
 
+public nonisolated enum CalendarStoreError: LocalizedError {
+    case readOnly
+
+    public var errorDescription: String? {
+        "Read-only mode is on. Turn it off in Settings to make changes."
+    }
+}
+
+/// A destructive action waiting for the user's confirmation.
+public nonisolated enum PendingDeletion: Equatable, Sendable {
+    case event(CalendarEvent)
+    case calendar(CalendarItem)
+}
+
 /// Central `@Observable` application store managing calendars, events, view navigation,
 /// preferences, local persistence, `.ics` imports, and remote iCal subscriptions.
 @Observable
@@ -48,6 +62,23 @@ public final class CalendarStore {
         }
     }
 
+    /// Blocks user changes to events, invites (`.ics` imports) and calendars.
+    /// Visibility toggles and refreshing existing subscriptions stay available.
+    public var isReadOnly: Bool {
+        didSet {
+            userDefaults.set(isReadOnly, forKey: AppPreferences.readOnlyKey)
+            guard isReadOnly else { return }
+            isPresentingNewEventSheet = false
+            editingEvent = nil
+            isPresentingNewCalendarSheet = false
+            editingCalendar = nil
+            isPresentingSubscribeSheet = false
+            isPresentingFileImporter = false
+            pendingImport = nil
+            pendingDeletion = nil
+        }
+    }
+
     // MARK: - Sync & Error State
 
     public var syncingCalendarIds: Set<String> = []
@@ -55,15 +86,28 @@ public final class CalendarStore {
 
     // MARK: - UI Presentation State
 
-    public var isPresentingNewEventSheet: Bool = false
+    public var isPresentingNewEventSheet: Bool = false {
+        didSet {
+            if isReadOnly && isPresentingNewEventSheet { isPresentingNewEventSheet = false }
+        }
+    }
     public var newEventInitialDate: Date = Date()
-    public var editingEvent: CalendarEvent?
-    public var inspectingOccurrence: EventOccurrence?
+    public var editingEvent: CalendarEvent? {
+        didSet {
+            if isReadOnly && editingEvent != nil { editingEvent = nil }
+        }
+    }
     public var isPresentingNewCalendarSheet: Bool = false
     public var editingCalendar: CalendarItem?
     public var isPresentingSubscribeSheet: Bool = false
     public var isPresentingFileImporter: Bool = false
     public var pendingImport: ParsedICalendar?
+    /// Set by popovers and context menus; confirmed by the main window, which outlives them.
+    public var pendingDeletion: PendingDeletion? {
+        didSet {
+            if isReadOnly && pendingDeletion != nil { pendingDeletion = nil }
+        }
+    }
 
     // MARK: - Calendar Configuration & Dependencies
 
@@ -79,6 +123,9 @@ public final class CalendarStore {
     @ObservationIgnored private let icalParser = ICalParser()
     @ObservationIgnored private let embeddedEvents: [CalendarEvent]
     @ObservationIgnored private var backgroundRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastRefreshAttempts: [String: Date] = [:]
+    /// Set when an unreadable save file could not be moved aside; nothing may be saved over it.
+    @ObservationIgnored private var saveBlockedMessage: String?
 
     // MARK: - Initialization
 
@@ -123,6 +170,8 @@ public final class CalendarStore {
         } else {
             self.userCountry = UserCountry.fromCurrentLocale()
         }
+
+        self.isReadOnly = userDefaults.bool(forKey: AppPreferences.readOnlyKey)
 
         loadInitialState()
     }
@@ -182,23 +231,6 @@ public final class CalendarStore {
         return occurrences(on: date).filter { $0.calendarId == activeId }
     }
 
-    /// Returns matched-country public holiday occurrences grouped by start-of-day across `range`.
-    public func localPublicHolidaysByDay(in range: DateInterval) -> [Date: [EventOccurrence]] {
-        guard let activeId = activeLocalHolidayCalendarId, range.end > range.start else {
-            return [:]
-        }
-        let cal = calendar
-        var grouped: [Date: [EventOccurrence]] = [:]
-        for event in embeddedEvents where event.calendarId == activeId {
-            let expanded = recurrenceExpander.occurrences(of: event, in: range, calendar: cal)
-            for occurrence in expanded {
-                let day = cal.startOfDay(for: occurrence.startDate)
-                grouped[day, default: []].append(occurrence)
-            }
-        }
-        return grouped
-    }
-
     // MARK: - Query API
 
     /// Returns all visible event occurrences overlapping `range`, sorted chronologically.
@@ -230,37 +262,8 @@ public final class CalendarStore {
         return occurrences(in: DateInterval(start: dayStart, end: dayEnd))
     }
 
-    /// Returns visible all-day (or multi-day spanning) occurrences on `date`.
-    public func allDayOccurrences(on date: Date) -> [EventOccurrence] {
-        occurrences(on: date).filter(\.isAllDay)
-    }
-
-    /// Returns visible timed (non-all-day) occurrences on `date`.
-    public func timedOccurrences(on date: Date) -> [EventOccurrence] {
-        occurrences(on: date).filter { !$0.isAllDay }
-    }
-
-    /// Returns `true` when at least one visible event occurs on `date`.
-    public func hasEvents(on date: Date) -> Bool {
-        !occurrences(on: date).isEmpty
-    }
-
-    /// Returns the number of visible event occurrences on `date`.
-    public func eventCount(on date: Date) -> Int {
-        occurrences(on: date).count
-    }
-
-    /// Returns up to `limit` upcoming visible occurrences starting at or ending after `date`.
-    public func upcomingOccurrences(from date: Date = Date(), limit: Int = 20) -> [EventOccurrence] {
-        guard limit > 0 else { return [] }
-        let cal = calendar
-        let horizonEnd = cal.date(byAdding: .day, value: 90, to: date) ?? date.addingTimeInterval(90 * 24 * 3600)
-        let interval = DateInterval(start: date, end: horizonEnd)
-        let matches = occurrences(in: interval).filter { $0.endDate >= date }
-        return Array(matches.prefix(limit))
-    }
-
-    /// Live search matches across visible calendars for `searchQuery`.
+    /// Live search matches across visible calendars for `searchQuery`: those from the start of the
+    /// displayed day onwards first (soonest first), then older ones (most recent first).
     public var searchResults: [EventOccurrence] {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -299,17 +302,22 @@ public final class CalendarStore {
             }
         }
 
-        return sortOccurrences(matches)
+        let sorted = sortOccurrences(matches)
+        let dayStart = cal.startOfDay(for: displayedDate)
+        let isUpcoming = { (match: EventOccurrence) in match.startDate >= dayStart || match.endDate > dayStart }
+        return sorted.filter(isUpcoming) + sorted.reversed().filter { !isUpcoming($0) }
     }
 
     // MARK: - Event CRUD API
 
     public func addEvent(_ event: CalendarEvent) {
+        guard !isReadOnly else { return }
         events.append(event)
         persist()
     }
 
     public func updateEvent(_ event: CalendarEvent) {
+        guard !isReadOnly else { return }
         guard let index = events.firstIndex(where: { $0.id == event.id }) else {
             addEvent(event)
             return
@@ -319,10 +327,8 @@ public final class CalendarStore {
     }
 
     public func deleteEvent(id: String) {
+        guard !isReadOnly else { return }
         events.removeAll { $0.id == id }
-        if inspectingOccurrence?.event.id == id {
-            inspectingOccurrence = nil
-        }
         if editingEvent?.id == id {
             editingEvent = nil
         }
@@ -332,11 +338,13 @@ public final class CalendarStore {
     // MARK: - Calendar CRUD API
 
     public func addCalendar(_ calendarItem: CalendarItem) {
+        guard !isReadOnly else { return }
         calendars.append(calendarItem)
         persist()
     }
 
     public func updateCalendar(_ calendarItem: CalendarItem) {
+        guard !isReadOnly else { return }
         guard let index = calendars.firstIndex(where: { $0.id == calendarItem.id }) else {
             addCalendar(calendarItem)
             return
@@ -346,13 +354,23 @@ public final class CalendarStore {
     }
 
     public func deleteCalendar(id: String) {
-        guard !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
+        guard !isReadOnly, !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
         calendars.removeAll { $0.id == id }
         events.removeAll { $0.calendarId == id }
         if editingCalendar?.id == id {
             editingCalendar = nil
         }
         persist()
+    }
+
+    /// Carries out a confirmed deletion.
+    public func delete(_ deletion: PendingDeletion) {
+        switch deletion {
+        case .event(let event):
+            deleteEvent(id: event.id)
+        case .calendar(let item):
+            deleteCalendar(id: item.id)
+        }
     }
 
     public func toggleCalendarVisibility(id: String) {
@@ -386,6 +404,7 @@ public final class CalendarStore {
         newCalendarName: String?,
         newCalendarHexColor: String?
     ) -> Int {
+        guard !isReadOnly else { return 0 }
         let destinationId: String
 
         if let trimmedName = newCalendarName?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -434,6 +453,7 @@ public final class CalendarStore {
         hexColor: String,
         refreshInterval: CalendarRefreshInterval
     ) async throws {
+        guard !isReadOnly else { throw CalendarStoreError.readOnly }
         let normalizedURL = try SubscriptionService.normalizedURL(from: urlString)
         let newCalendarId = UUID().uuidString
 
@@ -444,6 +464,9 @@ public final class CalendarStore {
             from: normalizedURL.absoluteString,
             calendarId: newCalendarId
         )
+
+        // Re-check: read-only may have been switched on while awaiting the network.
+        guard !isReadOnly else { throw CalendarStoreError.readOnly }
 
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName: String
@@ -474,7 +497,8 @@ public final class CalendarStore {
     }
 
     /// Refreshes a single subscribed calendar by downloading its latest `.ics` feed and replacing its events.
-    public func refreshSubscription(calendarId: String) async {
+    /// A background refresh records a failure on the calendar only, without raising an alert.
+    public func refreshSubscription(calendarId: String, isBackground: Bool = false, now: Date = Date()) async {
         guard let calendarIndex = calendars.firstIndex(where: { $0.id == calendarId }),
               let rawURL = calendars[calendarIndex].subscriptionURL,
               !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -484,6 +508,7 @@ public final class CalendarStore {
         guard !syncingCalendarIds.contains(calendarId) else { return }
         syncingCalendarIds.insert(calendarId)
         defer { syncingCalendarIds.remove(calendarId) }
+        lastRefreshAttempts[calendarId] = now
 
         do {
             let parsed = try await subscriptionService.fetchCalendar(from: rawURL, calendarId: calendarId)
@@ -502,7 +527,9 @@ public final class CalendarStore {
             if let updatedIndex = calendars.firstIndex(where: { $0.id == calendarId }) {
                 calendars[updatedIndex].lastSyncError = error.localizedDescription
             }
-            lastErrorMessage = error.localizedDescription
+            if !isBackground {
+                lastErrorMessage = error.localizedDescription
+            }
             persist()
         }
     }
@@ -601,18 +628,18 @@ public final class CalendarStore {
 
     // MARK: - Internal Helpers
 
-    private func refreshDueSubscriptions() async {
-        let now = Date()
+    /// Refreshes the feeds whose interval has passed since the last success or attempt.
+    func refreshDueSubscriptions(now: Date = Date()) async {
         let dueIds = subscribedCalendars.compactMap { item -> String? in
             guard let interval = item.refreshInterval.timeInterval else { return nil }
-            if let lastSyncedAt = item.lastSyncedAt {
-                return now.timeIntervalSince(lastSyncedAt) >= interval ? item.id : nil
+            if let lastTried = [item.lastSyncedAt, lastRefreshAttempts[item.id]].compactMap({ $0 }).max() {
+                return now.timeIntervalSince(lastTried) >= interval ? item.id : nil
             }
             return item.id
         }
 
         for id in dueIds {
-            await refreshSubscription(calendarId: id)
+            await refreshSubscription(calendarId: id, isBackground: true, now: now)
         }
     }
 
@@ -634,6 +661,10 @@ public final class CalendarStore {
     }
 
     private func persist() {
+        if let saveBlockedMessage {
+            lastErrorMessage = saveBlockedMessage
+            return
+        }
         let snapshot = CalendarStoreSnapshot(calendars: calendars, events: events)
         do {
             try persistence.save(snapshot)
@@ -705,7 +736,15 @@ public final class CalendarStore {
                 return
             }
         } catch {
-            lastErrorMessage = "Could not load saved calendar data: \(error.localizedDescription)"
+            let reason = "Could not load saved calendar data: \(error.localizedDescription)"
+            do {
+                let backup = try persistence.backUpUnreadableFile()
+                lastErrorMessage = "\(reason)\nThe unreadable file was kept as \(backup.path)"
+            } catch {
+                saveBlockedMessage = "\(reason)\nThe file could not be backed up, so changes will not be saved "
+                    + "until it is moved or repaired and the app is restarted: \(persistence.fileURL.path)"
+                lastErrorMessage = saveBlockedMessage
+            }
         }
 
         calendars = []

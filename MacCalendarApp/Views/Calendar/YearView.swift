@@ -7,7 +7,6 @@ public struct YearView: View {
     private let store: CalendarStore
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var hoveredDay: Date?
 
     public init(store: CalendarStore) {
         self.store = store
@@ -103,7 +102,7 @@ public struct YearView: View {
         calendar: Calendar
     ) -> some View {
         let firstOfMonth = calendar.date(from: DateComponents(year: year, month: monthNumber, day: 1)) ?? store.displayedDate
-        let isCurrentMonth = calendar.isDate(firstOfMonth, equalTo: Date(), toGranularity: .month)
+        let isCurrentMonth = calendar.isDate(firstOfMonth, equalTo: DockIconManager.shared.today, toGranularity: .month)
         let slots = makeMonthSlots(year: year, month: monthNumber, calendar: calendar)
         let dayColumns = Array(repeating: GridItem(.flexible(minimum: 14), spacing: 2), count: 7)
         let headerFontSize = max(11.0, min(18.0, 13.0 * zoom))
@@ -146,7 +145,7 @@ public struct YearView: View {
                     if let day = optionalDay {
                         let count = eventCounts[day] ?? 0
                         let holidays = holidaysByDay[day] ?? []
-                        let isToday = calendar.isDateInToday(day)
+                        let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
                         let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
                         let isWeekend = (index % 7) >= 5
 
@@ -197,7 +196,6 @@ public struct YearView: View {
         calendar: Calendar
     ) -> some View {
         let dayNum = calendar.component(.day, from: day)
-        let isHovered = hoveredDay == day
         let isLocalHoliday = !localHolidays.isEmpty
         let holidayTitle = localHolidays.map(\.title).joined(separator: " • ")
         let helpText: String = {
@@ -208,64 +206,27 @@ public struct YearView: View {
             return isLocalHoliday ? holidayTitle : countText
         }()
 
-        VStack(spacing: 1) {
-            ZStack {
-                if isToday {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: cellSize, height: cellSize)
-                } else if isSelected {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.24))
-                        .frame(width: cellSize, height: cellSize)
-                    Circle()
-                        .strokeBorder(Color.accentColor, lineWidth: 1.25)
-                        .frame(width: cellSize, height: cellSize)
-                } else if isLocalHoliday {
-                    RoundedRectangle(cornerRadius: cellSize * 0.3, style: .continuous)
-                        .fill(store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.34 : 0.22))
-                        .frame(width: cellSize, height: cellSize)
-                } else if eventCount > 0 {
-                    RoundedRectangle(cornerRadius: cellSize * 0.3, style: .continuous)
-                        .fill(densityFill(for: eventCount))
-                        .frame(width: cellSize, height: cellSize)
-                } else if isHovered {
-                    Circle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: cellSize, height: cellSize)
-                }
+        let tileFill: Color? = isLocalHoliday
+            ? store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.34 : 0.22)
+            : (eventCount > 0 ? densityFill(for: eventCount) : nil)
 
-                Text("\(dayNum)")
-                    .font(.system(
-                        size: dayFontSize,
-                        weight: (isToday || isSelected || isLocalHoliday || eventCount > 0) ? .semibold : .regular
-                    ))
-                    .foregroundStyle(
-                        dayForegroundColor(
-                            isToday: isToday,
-                            isSelected: isSelected,
-                            isWeekend: isWeekend,
-                            isLocalHoliday: isLocalHoliday
-                        )
-                    )
-            }
-            .frame(width: cellSize, height: cellSize)
-
-            Circle()
-                .fill(isToday ? Color.red : Color.accentColor)
-                .frame(width: 3, height: 3)
-                .opacity(eventCount > 0 ? 0.85 : 0.0)
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
+        YearDayCell(
+            dayNumber: dayNum,
+            isToday: isToday,
+            isSelected: isSelected,
+            isEmphasized: isToday || isSelected || isLocalHoliday || eventCount > 0,
+            hasEvents: eventCount > 0,
+            tileFill: tileFill,
+            textColor: dayForegroundColor(
+                isToday: isToday,
+                isSelected: isSelected,
+                isWeekend: isWeekend,
+                isLocalHoliday: isLocalHoliday
+            ),
+            fontSize: dayFontSize,
+            cellSize: cellSize
+        )
         .help(helpText)
-        .onHover { hovering in
-            if hovering {
-                hoveredDay = day
-            } else if hoveredDay == day {
-                hoveredDay = nil
-            }
-        }
         .highPriorityGesture(
             TapGesture(count: 2).onEnded {
                 store.selectDate(day, switchTo: .day)
@@ -335,30 +296,69 @@ public struct YearView: View {
         var holidays: [Date: [EventOccurrence]] = [:]
         for occurrence in occurrences {
             let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
-            let startDay = max(calendar.startOfDay(for: occurrence.startDate), yearStart)
-            var cursor = startDay
-
-            if occurrence.endDate <= occurrence.startDate {
-                if cursor < yearEnd {
-                    if isLocalHoliday {
-                        holidays[cursor, default: []].append(occurrence)
-                    } else {
-                        counts[cursor, default: 0] += 1
-                    }
-                }
-                continue
-            }
-
-            while cursor < yearEnd && cursor < occurrence.endDate {
+            for day in occurrence.coveredDays(from: yearStart, to: yearEnd, calendar: calendar) {
                 if isLocalHoliday {
-                    holidays[cursor, default: []].append(occurrence)
+                    holidays[day, default: []].append(occurrence)
                 } else {
-                    counts[cursor, default: 0] += 1
+                    counts[day, default: 0] += 1
                 }
-                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-                cursor = nextDay
             }
         }
         return (counts, holidays)
+    }
+}
+
+/// One day of the year grid. It owns its hover state so hovering does not recompute the whole year.
+private struct YearDayCell: View {
+    let dayNumber: Int
+    let isToday: Bool
+    let isSelected: Bool
+    let isEmphasized: Bool
+    let hasEvents: Bool
+    let tileFill: Color?
+    let textColor: Color
+    let fontSize: CGFloat
+    let cellSize: CGFloat
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(spacing: 1) {
+            ZStack {
+                if isToday {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: cellSize, height: cellSize)
+                } else if isSelected {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.24))
+                        .frame(width: cellSize, height: cellSize)
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: 1.25)
+                        .frame(width: cellSize, height: cellSize)
+                } else if let tileFill {
+                    RoundedRectangle(cornerRadius: cellSize * 0.3, style: .continuous)
+                        .fill(tileFill)
+                        .frame(width: cellSize, height: cellSize)
+                } else if isHovered {
+                    Circle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: cellSize, height: cellSize)
+                }
+
+                Text("\(dayNumber)")
+                    .font(.system(size: fontSize, weight: isEmphasized ? .semibold : .regular))
+                    .foregroundStyle(textColor)
+            }
+            .frame(width: cellSize, height: cellSize)
+
+            Circle()
+                .fill(isToday ? Color.red : Color.accentColor)
+                .frame(width: 3, height: 3)
+                .opacity(hasEvents ? 0.85 : 0.0)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }

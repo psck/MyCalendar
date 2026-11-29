@@ -34,8 +34,7 @@ public struct MenuBarCalendarView: View {
                 onNavigateMonth: { delta in
                     shiftDisplayedMonth(by: delta)
                 },
-                showHeader: false,
-                isCompact: false
+                showHeader: false
             )
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -146,6 +145,7 @@ public struct MenuBarCalendarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("New Event on Selected Day")
+                .disabled(store.isReadOnly)
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -161,6 +161,7 @@ public struct MenuBarCalendarView: View {
                     }
                     .buttonStyle(.link)
                     .font(.caption)
+                    .disabled(store.isReadOnly)
                 }
                 .frame(maxWidth: .infinity, minHeight: 88)
                 .padding(.bottom, 8)

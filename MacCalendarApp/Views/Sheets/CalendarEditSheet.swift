@@ -74,7 +74,7 @@ public struct CalendarEditSheet: View {
                             }
                         }
 
-                        colorSwatchGrid
+                        ColorSwatchGrid(selection: $selectedHexColor)
                     }
                     .padding(.vertical, 4)
                 }
@@ -103,43 +103,6 @@ public struct CalendarEditSheet: View {
             }
         }
         .frame(minWidth: 400, idealWidth: 430, minHeight: isSubscribed ? 460 : 320, idealHeight: isSubscribed ? 490 : 340)
-    }
-
-    private var colorSwatchGrid: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 6)
-
-        return LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(CalendarItem.colorPalette, id: \.hex) { swatch in
-                let isSelected = selectedHexColor.caseInsensitiveCompare(swatch.hex) == .orderedSame
-                Button {
-                    selectedHexColor = swatch.hex
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color(hex: swatch.hex))
-                            .frame(width: 26, height: 26)
-
-                        if isSelected {
-                            Circle()
-                                .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
-                                .frame(width: 22, height: 22)
-                            Image(systemName: "checkmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .padding(3)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(isSelected ? Color(hex: swatch.hex) : .clear, lineWidth: 2)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(swatch.name)
-                .accessibilityLabel(swatch.name)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-            }
-        }
     }
 
     private func subscriptionSection(for calendar: CalendarItem) -> some View {
@@ -230,5 +193,47 @@ public struct CalendarEditSheet: View {
         }
 
         dismiss()
+    }
+}
+
+/// Six-column grid of the calendar color swatches, shared by the calendar, import and subscribe sheets.
+struct ColorSwatchGrid: View {
+    @Binding var selection: String
+
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 6)
+
+        LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(CalendarItem.colorPalette, id: \.hex) { swatch in
+                let isSelected = selection.caseInsensitiveCompare(swatch.hex) == .orderedSame
+                Button {
+                    selection = swatch.hex
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color(hex: swatch.hex))
+                            .frame(width: 26, height: 26)
+
+                        if isSelected {
+                            Circle()
+                                .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
+                                .frame(width: 22, height: 22)
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(3)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(isSelected ? Color(hex: swatch.hex) : .clear, lineWidth: 2)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(swatch.name)
+                .accessibilityLabel(swatch.name)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            }
+        }
     }
 }

@@ -4,6 +4,8 @@ import Foundation
 /// concrete `EventOccurrence` values within a requested `DateInterval`.
 public nonisolated struct RecurrenceExpander: Sendable {
     private static let maxIterations = 10_000
+    // shortcut: INTERVAL is capped so date arithmetic cannot overflow; raise it if a real feed needs more.
+    private static let maxInterval = 1_000
 
     public init() {}
 
@@ -29,6 +31,11 @@ public nonisolated struct RecurrenceExpander: Sendable {
         }
 
         let duration = max(0, event.endDate.timeIntervalSince(event.startDate))
+        // Repeat at the event's own wall-clock time; all-day events always follow the viewer's zone.
+        var calendar = calendar
+        if !event.isAllDay, let zone = event.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) {
+            calendar.timeZone = zone
+        }
         let timeComponents = calendar.dateComponents([.hour, .minute, .second], from: event.startDate)
         let hour = timeComponents.hour ?? 0
         let minute = timeComponents.minute ?? 0
@@ -94,7 +101,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
         second: Int,
         calendar: Calendar
     ) -> [EventOccurrence] {
-        let interval = max(1, rule.interval)
+        let interval = min(max(1, rule.interval), Self.maxInterval)
         let anchorDay = calendar.startOfDay(for: event.startDate)
 
         var step = 0
@@ -160,7 +167,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
         second: Int,
         calendar: Calendar
     ) -> [EventOccurrence] {
-        let interval = max(1, rule.interval)
+        let interval = min(max(1, rule.interval), Self.maxInterval)
         let weekStartWeekday = rule.weekStart.calendarWeekday
 
         let eventStartDay = calendar.startOfDay(for: event.startDate)
@@ -205,15 +212,20 @@ public nonisolated struct RecurrenceExpander: Sendable {
                 break
             }
 
-            for dayOffset in targetOffsets {
-                iterations += 1
-                if iterations > Self.maxIterations { break }
+            iterations += targetOffsets.count
+            if iterations > Self.maxIterations { break }
 
+            // BYMONTH is applied first: BYSETPOS counts within the week's surviving candidates.
+            let weekCandidates = targetOffsets.compactMap { dayOffset -> Date? in
                 guard let dayDate = calendar.date(byAdding: .day, value: dayOffset, to: weekStart),
-                      let candidateStart = dateWithTime(dayDate, hour: hour, minute: minute, second: second, calendar: calendar) else {
-                    continue
+                      let candidateStart = dateWithTime(dayDate, hour: hour, minute: minute, second: second, calendar: calendar),
+                      rule.byMonth.isEmpty || rule.byMonth.contains(calendar.component(.month, from: candidateStart)) else {
+                    return nil
                 }
+                return candidateStart
+            }
 
+            for candidateStart in applyingSetPos(rule.bySetPos, to: weekCandidates) {
                 if candidateStart < event.startDate {
                     continue
                 }
@@ -222,12 +234,6 @@ public nonisolated struct RecurrenceExpander: Sendable {
                 }
                 if candidateStart >= range.end {
                     return results
-                }
-                if !rule.byMonth.isEmpty {
-                    let month = calendar.component(.month, from: candidateStart)
-                    if !rule.byMonth.contains(month) {
-                        continue
-                    }
                 }
 
                 generatedCount += 1
@@ -259,7 +265,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
         second: Int,
         calendar: Calendar
     ) -> [EventOccurrence] {
-        let interval = max(1, rule.interval)
+        let interval = min(max(1, rule.interval), Self.maxInterval)
         let startComps = calendar.dateComponents([.year, .month, .day], from: event.startDate)
         guard let anchorYear = startComps.year,
               let anchorMonth = startComps.month,
@@ -314,7 +320,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
                 calendar: calendar
             )
 
-            for day in candidateDays {
+            for day in applyingSetPos(rule.bySetPos, to: candidateDays) {
                 guard let dayDate = calendar.date(from: DateComponents(year: year, month: month, day: day)),
                       let candidateStart = dateWithTime(dayDate, hour: hour, minute: minute, second: second, calendar: calendar) else {
                     continue
@@ -359,7 +365,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
         second: Int,
         calendar: Calendar
     ) -> [EventOccurrence] {
-        let interval = max(1, rule.interval)
+        let interval = min(max(1, rule.interval), Self.maxInterval)
         let startComps = calendar.dateComponents([.year, .month, .day], from: event.startDate)
         guard let anchorYear = startComps.year,
               let anchorMonth = startComps.month,
@@ -399,7 +405,10 @@ public nonisolated struct RecurrenceExpander: Sendable {
             }
 
             var candidateDates: [Date] = []
-            if rule.byMonth.isEmpty && !rule.byDay.isEmpty && rule.byDay.contains(where: { abs($0.ordinal ?? 0) > 5 }) {
+            // Without BYMONTH, large ordinals and BYSETPOS count across the whole year.
+            if rule.byMonth.isEmpty && !rule.byDay.isEmpty
+                && (rule.byDay.contains(where: { ($0.ordinal ?? 0).magnitude > 5 })
+                    || (rule.bySetPos != nil && rule.byMonthDay.isEmpty)) {
                 candidateDates = resolveYearlyByDay(year: year, byDay: rule.byDay, calendar: calendar)
             } else {
                 for month in targetMonths {
@@ -420,7 +429,7 @@ public nonisolated struct RecurrenceExpander: Sendable {
             }
 
             let sortedUniqueDates = Array(Set(candidateDates)).sorted()
-            for dayDate in sortedUniqueDates {
+            for dayDate in applyingSetPos(rule.bySetPos, to: sortedUniqueDates) {
                 guard let candidateStart = dateWithTime(dayDate, hour: hour, minute: minute, second: second, calendar: calendar) else {
                     continue
                 }
@@ -455,6 +464,13 @@ public nonisolated struct RecurrenceExpander: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// Keeps the 1-based (negative: from the end) `BYSETPOS` positions of one period's ordered candidates.
+    private func applyingSetPos<Element>(_ positions: [Int]?, to candidates: [Element]) -> [Element] {
+        guard let positions, !positions.isEmpty else { return candidates }
+        let indices = Set(positions.map { $0 > 0 ? $0 - 1 : candidates.count + $0 })
+        return indices.filter(candidates.indices.contains).sorted().map { candidates[$0] }
+    }
 
     private func resolveDaysInMonth(
         year: Int,

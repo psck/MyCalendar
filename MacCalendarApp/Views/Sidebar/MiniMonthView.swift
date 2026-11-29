@@ -8,9 +8,6 @@ public struct MiniMonthView: View {
     private let onSelectDate: (Date) -> Void
     private let onNavigateMonth: ((Int) -> Void)?
     private let showHeader: Bool
-    private let isCompact: Bool
-
-    @State private var hoveredDay: Date?
 
     private let columns = Array(repeating: GridItem(.flexible(minimum: 18), spacing: 2), count: 7)
 
@@ -19,15 +16,13 @@ public struct MiniMonthView: View {
         displayedMonth: Date,
         onSelectDate: @escaping (Date) -> Void,
         onNavigateMonth: ((Int) -> Void)? = nil,
-        showHeader: Bool = true,
-        isCompact: Bool = false
+        showHeader: Bool = true
     ) {
         self.store = store
         self.displayedMonth = displayedMonth
         self.onSelectDate = onSelectDate
         self.onNavigateMonth = onNavigateMonth
         self.showHeader = showHeader
-        self.isCompact = isCompact
     }
 
     public var body: some View {
@@ -35,7 +30,7 @@ public struct MiniMonthView: View {
         let gridDates = makeGridDates(calendar: cal)
         let dayFlags = computeDayFlags(for: gridDates, calendar: cal)
 
-        VStack(alignment: .leading, spacing: isCompact ? 5 : 8) {
+        VStack(alignment: .leading, spacing: 8) {
             if showHeader {
                 headerView(calendar: cal)
             }
@@ -44,7 +39,7 @@ public struct MiniMonthView: View {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(Array(BilingualDateFormatter.weekdayInitialsMondayFirst.enumerated()), id: \.offset) { index, symbol in
                     Text(symbol)
-                        .font(.system(size: isCompact ? 9.5 : 10, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(index >= 5 ? Color.secondary.opacity(0.65) : Color.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.bottom, 1)
@@ -52,12 +47,12 @@ public struct MiniMonthView: View {
             }
 
             // 6-week date grid
-            LazyVGrid(columns: columns, spacing: isCompact ? 2 : 3) {
+            LazyVGrid(columns: columns, spacing: 3) {
                 ForEach(gridDates, id: \.self) { day in
                     dayCell(
                         for: day,
                         isCurrentMonth: cal.isDate(day, equalTo: displayedMonth, toGranularity: .month),
-                        isToday: cal.isDateInToday(day),
+                        isToday: DockIconManager.shared.isToday(day, calendar: cal),
                         isSelected: cal.isDate(day, inSameDayAs: store.selectedDate),
                         hasEvents: dayFlags.eventDays.contains(day),
                         isLocalHoliday: dayFlags.localHolidayDays.contains(day),
@@ -73,15 +68,11 @@ public struct MiniMonthView: View {
     @ViewBuilder
     private func headerView(calendar: Calendar) -> some View {
         HStack(spacing: 4) {
-            Text(
-                isCompact
-                    ? BilingualDateFormatter.bilingualMonth(for: displayedMonth, calendar: calendar)
-                    : BilingualDateFormatter.bilingualMonthYear(for: displayedMonth, calendar: calendar)
-            )
-            .font(.system(size: isCompact ? 11.5 : 12.5, weight: .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.78)
+            Text(BilingualDateFormatter.bilingualMonthYear(for: displayedMonth, calendar: calendar))
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
 
             Spacer(minLength: 4)
 
@@ -117,7 +108,6 @@ public struct MiniMonthView: View {
         }
     }
 
-    @ViewBuilder
     private func dayCell(
         for day: Date,
         isCurrentMonth: Bool,
@@ -127,77 +117,28 @@ public struct MiniMonthView: View {
         isLocalHoliday: Bool,
         calendar: Calendar
     ) -> some View {
-        let dayNumber = calendar.component(.day, from: day)
         let weekday = calendar.component(.weekday, from: day)
         let isWeekend = (weekday == 1 || weekday == 7)
-        let isHovered = hoveredDay == day
-        let circleSize: CGFloat = isCompact ? 20 : 22
+        let holidayFill: Color? = isLocalHoliday
+            ? store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.22 : 0.11)
+            : nil
 
-        Button {
-            onSelectDate(day)
-        } label: {
-            VStack(spacing: 1.5) {
-                ZStack {
-                    if isToday {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: circleSize, height: circleSize)
-                        if isSelected {
-                            Circle()
-                                .strokeBorder(Color.accentColor, lineWidth: 1.5)
-                                .frame(width: circleSize + 4, height: circleSize + 4)
-                        }
-                    } else if isSelected {
-                        Circle()
-                            .fill(Color.accentColor.opacity(0.22))
-                            .frame(width: circleSize, height: circleSize)
-                        Circle()
-                            .strokeBorder(Color.accentColor, lineWidth: 1.25)
-                            .frame(width: circleSize, height: circleSize)
-                    } else if isLocalHoliday {
-                        Circle()
-                            .fill(store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.22 : 0.11))
-                            .frame(width: circleSize, height: circleSize)
-                    } else if isHovered {
-                        Circle()
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(width: circleSize, height: circleSize)
-                    }
-
-                    Text("\(dayNumber)")
-                        .font(.system(
-                            size: isCompact ? 10 : 11,
-                            weight: (isToday || isSelected || isLocalHoliday) ? .semibold : .regular
-                        ))
-                        .foregroundStyle(
-                            dayForegroundStyle(
-                                isToday: isToday,
-                                isSelected: isSelected,
-                                isCurrentMonth: isCurrentMonth,
-                                isWeekend: isWeekend,
-                                isLocalHoliday: isLocalHoliday
-                            )
-                        )
-                }
-                .frame(width: circleSize + 2, height: circleSize + 2)
-
-                Circle()
-                    .fill(dotColor(isToday: isToday, isSelected: isSelected, isCurrentMonth: isCurrentMonth))
-                    .frame(width: 3.5, height: 3.5)
-                    .opacity(hasEvents ? 1.0 : 0.0)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 1)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering {
-                hoveredDay = day
-            } else if hoveredDay == day {
-                hoveredDay = nil
-            }
-        }
+        return MiniDayCell(
+            dayNumber: calendar.component(.day, from: day),
+            isToday: isToday,
+            isSelected: isSelected,
+            hasEvents: hasEvents,
+            holidayFill: holidayFill,
+            textColor: dayForegroundStyle(
+                isToday: isToday,
+                isSelected: isSelected,
+                isCurrentMonth: isCurrentMonth,
+                isWeekend: isWeekend,
+                isLocalHoliday: isLocalHoliday
+            ),
+            dotColor: dotColor(isToday: isToday, isSelected: isSelected, isCurrentMonth: isCurrentMonth),
+            action: { onSelectDate(day) }
+        )
     }
 
     // MARK: - Helpers
@@ -266,31 +207,81 @@ public struct MiniMonthView: View {
         var daysWithEvents: Set<Date> = []
         var holidayDays: Set<Date> = []
         for occurrence in occurrences {
-            let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
-            let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
-            var cursor = startDay
-
-            if occurrence.endDate <= occurrence.startDate {
-                if cursor < gridEnd {
-                    if isLocalHoliday {
-                        holidayDays.insert(cursor)
-                    } else {
-                        daysWithEvents.insert(cursor)
-                    }
-                }
-                continue
-            }
-
-            while cursor < gridEnd && cursor < occurrence.endDate {
-                if isLocalHoliday {
-                    holidayDays.insert(cursor)
-                } else {
-                    daysWithEvents.insert(cursor)
-                }
-                guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-                cursor = next
+            let days = occurrence.coveredDays(from: firstDay, to: gridEnd, calendar: calendar)
+            if store.isLocalPublicHoliday(occurrence) {
+                holidayDays.formUnion(days)
+            } else {
+                daysWithEvents.formUnion(days)
             }
         }
         return (daysWithEvents, holidayDays)
+    }
+}
+
+/// One day of the mini month. It owns its hover state so hovering does not recompute the whole grid.
+private struct MiniDayCell: View {
+    let dayNumber: Int
+    let isToday: Bool
+    let isSelected: Bool
+    let hasEvents: Bool
+    let holidayFill: Color?
+    let textColor: Color
+    let dotColor: Color
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    private let circleSize: CGFloat = 22
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 1.5) {
+                ZStack {
+                    if isToday {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: circleSize, height: circleSize)
+                        if isSelected {
+                            Circle()
+                                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                .frame(width: circleSize + 4, height: circleSize + 4)
+                        }
+                    } else if isSelected {
+                        Circle()
+                            .fill(Color.accentColor.opacity(0.22))
+                            .frame(width: circleSize, height: circleSize)
+                        Circle()
+                            .strokeBorder(Color.accentColor, lineWidth: 1.25)
+                            .frame(width: circleSize, height: circleSize)
+                    } else if let holidayFill {
+                        Circle()
+                            .fill(holidayFill)
+                            .frame(width: circleSize, height: circleSize)
+                    } else if isHovered {
+                        Circle()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(width: circleSize, height: circleSize)
+                    }
+
+                    Text("\(dayNumber)")
+                        .font(.system(
+                            size: 11,
+                            weight: (isToday || isSelected || holidayFill != nil) ? .semibold : .regular
+                        ))
+                        .foregroundStyle(textColor)
+                }
+                .frame(width: circleSize + 2, height: circleSize + 2)
+
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 3.5, height: 3.5)
+                    .opacity(hasEvents ? 1.0 : 0.0)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

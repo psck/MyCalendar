@@ -13,7 +13,7 @@ public nonisolated enum SubscriptionError: LocalizedError, Sendable {
         case .invalidURL:
             return "Please enter a valid calendar subscription URL."
         case .unsupportedScheme:
-            return "Only http://, https://, webcal://, and webcals:// calendar URLs are supported."
+            return "Only https://, webcal://, and webcals:// calendar URLs are supported (http:// is upgraded to https://)."
         case .httpError(let statusCode):
             return "The calendar server responded with HTTP status \(statusCode)."
         case .networkError(let details):
@@ -24,7 +24,7 @@ public nonisolated enum SubscriptionError: LocalizedError, Sendable {
     }
 }
 
-/// Fetches and parses remote read-only iCalendar feeds over HTTP/HTTPS (including `webcal://` URLs).
+/// Fetches and parses remote read-only iCalendar feeds over HTTPS (including `webcal://` URLs).
 public nonisolated struct SubscriptionService: Sendable {
     public typealias DataLoader = @Sendable (URL) async throws -> (Data, URLResponse)
 
@@ -32,7 +32,7 @@ public nonisolated struct SubscriptionService: Sendable {
     private let parser: ICalParser
 
     /// Normalizes a user-provided subscription string by trimming whitespace, converting
-    /// `webcal://` and `webcals://` to `https://`, and verifying the scheme and host.
+    /// `webcal://`, `webcals://` and `http://` to `https://`, and verifying the scheme and host.
     public static func normalizedURL(from raw: String) throws -> URL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -49,13 +49,19 @@ public nonisolated struct SubscriptionService: Sendable {
             rewritten = trimmed
         }
 
-        guard let components = URLComponents(string: rewritten),
+        guard var components = URLComponents(string: rewritten),
               let scheme = components.scheme?.lowercased() else {
             throw SubscriptionError.invalidURL
         }
 
         guard scheme == "http" || scheme == "https" else {
             throw SubscriptionError.unsupportedScheme
+        }
+
+        // App Transport Security blocks plain HTTP.
+        if scheme == "http" {
+            components.scheme = "https"
+            if components.port == 80 { components.port = nil }
         }
 
         guard let host = components.host, !host.isEmpty, let url = components.url else {
@@ -84,6 +90,7 @@ public nonisolated struct SubscriptionService: Sendable {
     }
 
     /// Downloads and parses a remote iCalendar subscription feed, marking all resulting events read-only.
+    @concurrent
     public func fetchCalendar(from rawURL: String, calendarId: String) async throws -> ParsedICalendar {
         let url = try Self.normalizedURL(from: rawURL)
 

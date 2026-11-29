@@ -118,7 +118,7 @@ public struct MonthView: View {
                             localHolidays: holidaysByDay[day] ?? [],
                             isWeekend: colIndex >= 5,
                             isCurrentMonth: calendar.isDate(day, equalTo: store.displayedDate, toGranularity: .month),
-                            isToday: calendar.isDateInToday(day),
+                            isToday: DockIconManager.shared.isToday(day, calendar: calendar),
                             isSelected: calendar.isDate(day, inSameDayAs: store.selectedDate),
                             rowHeight: rowHeight,
                             zoom: zoom,
@@ -187,19 +187,23 @@ public struct MonthView: View {
         VStack(alignment: .leading, spacing: itemSpacing) {
             // Day Number Header
             HStack(spacing: 4) {
-                if dayNumber == 1 {
-                    let monthIdx = max(0, min(11, calendar.component(.month, from: day) - 1))
-                    Text("\(BilingualDateFormatter.englishShortMonths[monthIdx]) / \(BilingualDateFormatter.polishShortMonths[monthIdx])")
-                        .font(.system(size: max(9.5, dayFontSize - 1.5), weight: .semibold))
-                        .foregroundStyle(isCurrentMonth ? .secondary : .tertiary)
-                        .lineLimit(1)
-                } else if isLocalHoliday {
-                    Text(holidayTitle)
-                        .font(.system(size: max(9.0, dayFontSize - 2.0), weight: .semibold))
-                        .foregroundStyle(store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.95 : 0.6))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(holidayTitle)
+                // Stacked so the 1st can show both the month label and a holiday name.
+                VStack(alignment: .leading, spacing: 0) {
+                    if dayNumber == 1 {
+                        let monthIdx = max(0, min(11, calendar.component(.month, from: day) - 1))
+                        Text("\(BilingualDateFormatter.englishShortMonths[monthIdx]) / \(BilingualDateFormatter.polishShortMonths[monthIdx])")
+                            .font(.system(size: max(9.5, dayFontSize - 1.5), weight: .semibold))
+                            .foregroundStyle(isCurrentMonth ? .secondary : .tertiary)
+                            .lineLimit(1)
+                    }
+                    if isLocalHoliday {
+                        Text(holidayTitle)
+                            .font(.system(size: max(9.0, dayFontSize - 2.0), weight: .semibold))
+                            .foregroundStyle(store.localHolidayHighlightColor.opacity(isCurrentMonth ? 0.95 : 0.6))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(holidayTitle)
+                    }
                 }
 
                 Spacer(minLength: 2)
@@ -443,6 +447,7 @@ public struct MonthView: View {
                     }
                     .buttonStyle(.plain)
                     .help("New Event")
+                    .disabled(store.isReadOnly)
                 }
 
                 Divider()
@@ -551,10 +556,7 @@ public struct MonthView: View {
 
     private func openNewEvent(on day: Date, calendar: Calendar) {
         store.selectedDate = day
-        let initialDate = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
-        store.newEventInitialDate = initialDate
-        store.editingEvent = nil
-        store.isPresentingNewEventSheet = true
+        store.presentNewEventSheet(initialDate: calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day)
     }
 
     private func makeWeeks(for date: Date, calendar: Calendar) -> [[Date]] {
@@ -611,28 +613,12 @@ public struct MonthView: View {
 
         for occurrence in allOccurrences {
             let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
-            let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
-            var cursor = startDay
-
-            if occurrence.endDate <= occurrence.startDate {
-                if cursor < gridEnd {
-                    if isLocalHoliday {
-                        holidayBuckets[cursor, default: []].append(occurrence)
-                    } else {
-                        buckets[cursor, default: []].append(occurrence)
-                    }
-                }
-                continue
-            }
-
-            while cursor < gridEnd && cursor < occurrence.endDate {
+            for day in occurrence.coveredDays(from: firstDay, to: gridEnd, calendar: calendar) {
                 if isLocalHoliday {
-                    holidayBuckets[cursor, default: []].append(occurrence)
+                    holidayBuckets[day, default: []].append(occurrence)
                 } else {
-                    buckets[cursor, default: []].append(occurrence)
+                    buckets[day, default: []].append(occurrence)
                 }
-                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-                cursor = nextDay
             }
         }
 

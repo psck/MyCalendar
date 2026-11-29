@@ -50,6 +50,14 @@ public nonisolated struct PersistenceManager: Sendable {
         return try decoder.decode(CalendarStoreSnapshot.self, from: data)
     }
 
+    /// Moves a snapshot that failed to load to a unique name so a later save cannot overwrite it.
+    public func backUpUnreadableFile() throws -> URL {
+        let backupURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent("calendar-store.unreadable-\(UUID().uuidString).json", isDirectory: false)
+        try FileManager.default.moveItem(at: fileURL, to: backupURL)
+        return backupURL
+    }
+
     /// Atomically persists `snapshot` to disk, creating intermediate directories as needed.
     public func save(_ snapshot: CalendarStoreSnapshot) throws {
         let directory = fileURL.deletingLastPathComponent()

@@ -10,28 +10,32 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
   - Collapsible sidebar with an interactive mini-month navigator and grouped **Local** and **Subscribed** calendar lists.
   - Native macOS toolbar with view switcher, date navigation, live search, zoom controls, and appearance picker.
   - Four complete calendar views: **Day**, **Week**, **Month**, and **Year**.
-  - Event creation and editing sheet with full recurrence rules, plus a quick event inspector popover.
+  - Event creation and editing sheet with recurrence rules, plus a quick event inspector popover. Deleting an event or calendar, or unsubscribing, asks for confirmation.
+  - Event links are clickable only for `http`, `https`, `mailto`, `tel`, `msteams`, and `zoommtg` addresses; anything else is shown as plain text.
   - Lightweight **Menu Bar** quick-view popover running alongside the standard Dock icon.
 - **Bilingual English / Polish Month Names**
   - Every month header consistently displays both the English and Polish nominative month names (e.g., `November / Listopad 2026`) across the toolbar, Month, Week (including cross-month ranges), Day, Year, Sidebar mini-month, and Menu Bar views.
   - Uses English weekday abbreviations (`MON`–`SUN`) with **Monday** as the first day of the week (ISO-8601).
 - **iCal (`.ics`) Import & Remote Subscriptions**
-  - Pure-Swift RFC 5545 parser (`ICalParser`) supporting folded lines, full Polish/UTF-8 text, UTC / IANA / Windows timezones, `VALUE=DATE` all-day events, `DURATION`, `RRULE` expansion (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`), and `EXDATE` exclusions.
+  - Pure-Swift RFC 5545 parser (`ICalParser`) supporting folded lines, full Polish/UTF-8 text, UTC / IANA / Windows timezones, `VALUE=DATE` all-day events, `DURATION`, `RRULE` expansion (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`), and `EXDATE` exclusions.
+  - Recurring events repeat at the wall-clock time of their own time zone (including custom `VTIMEZONE` definitions); all-day events keep their calendar days.
   - Import local `.ics` files via **File > Import iCal File…** (`⌘I`) or drag-and-drop onto the main window, choosing an existing calendar or creating a new one with automatic `UID` deduplication.
-  - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
+  - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`; `http://` addresses are upgraded to `https://`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
 - **Local In-App View Zoom**
   - Adjustable zoom level from `60%` to `200%` (default `100%`) via keyboard shortcuts (`⌘+`, `⌘-`, `⌘0`), trackpad pinch (`MagnifyGesture`), or toolbar controls.
   - Dynamically scales hour row height in Day & Week views, cell height and scrollable overflow in Month view, and month tile density in Year view.
 - **Dynamic Dock Icon & Single-Window Lifecycle**
-  - Live calendar Dock icon (`DockIconManager`) displaying the current month and day, automatically refreshing at midnight and upon waking from sleep.
+  - Live calendar Dock icon (`DockIconManager`) displaying the current month and day. It, the menu bar day number, and the "Today" highlight refresh when the calendar day changes and upon waking from sleep.
   - Single-instance primary window (`Window("MacCalendar", id: "main-calendar")`) backed by `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon always restores, reveals, and focuses the main calendar window.
+- **Read-Only Mode**
+  - Optional **Settings > Editing > Read-Only Mode** toggle that blocks creating, editing, deleting, and importing events and invites, and changing calendars. Show/hide and subscription refresh remain available.
 - **Dark Mode & Light Mode**
   - Semantic macOS colors that adapt automatically to Light and Dark appearances, plus an in-app **System** / **Light** / **Dark** appearance switcher.
 - **Zero System Privileges & Strict Privacy**
   - Runs fully inside the macOS App Sandbox (`ENABLE_APP_SANDBOX = YES`).
   - Zero EventKit, Contacts, Location, or Privacy/TCC permission prompts.
   - Uses only standard user-selected file read access (`ENABLE_USER_SELECTED_FILES = readonly`) for local `.ics` imports and outgoing network access (`ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES`) for remote iCal subscriptions.
-  - All user calendars, events, and metadata are persisted locally in `~/Library/Application Support/MacCalendarApp/calendar-store.json` (within the app's sandbox container).
+  - All user calendars, events, and metadata are persisted locally in `~/Library/Application Support/MacCalendarApp/calendar-store.json` (within the app's sandbox container). If that file cannot be read, it is kept as `calendar-store.unreadable-<UUID>.json` before anything new is saved.
 
 ---
 
@@ -92,18 +96,18 @@ MacCalendarApp/
 ├── MacCalendarApp/
 │   ├── App/
 │   │   ├── MyApp.swift                    # @main SwiftUI App, Window, MenuBarExtra, Commands
-│   │   ├── AppDelegate.swift              # NSApplicationDelegate for Dock reopen & wake lifecycle
-│   │   └── DockIconManager.swift          # Dynamic live-date Dock tile renderer & midnight timer
+│   │   ├── AppDelegate.swift              # NSApplicationDelegate for launch & Dock reopen
+│   │   └── DockIconManager.swift          # Live-date Dock tile renderer & observable current day
 │   ├── Models/
 │   │   ├── Models.swift                   # Calendar, CalendarEvent, EventOccurrence, ViewMode
-│   │   ├── RecurrenceRule.swift           # RFC 5545 RRULE model & serialization
+│   │   ├── RecurrenceRule.swift           # RFC 5545 RRULE model & parser
 │   │   └── AppPreferences.swift           # Zoom level, appearance mode, UI preferences
 │   ├── Services/
 │   │   ├── CalendarStore.swift            # @Observable central source of truth & async actions
 │   │   ├── PersistenceManager.swift       # Atomic JSON persistence in Application Support
 │   │   ├── ICalParser.swift               # Pure-Swift RFC 5545 (.ics) parser
 │   │   ├── RecurrenceExpander.swift       # RRULE + EXDATE occurrence expansion engine
-│   │   ├── SubscriptionService.swift      # Async URLSession fetcher & auto-refresh scheduler
+│   │   ├── SubscriptionService.swift      # Async URLSession feed fetcher & URL normalization
 │   │   └── BilingualDateFormatter.swift   # ISO-8601 Monday-first & EN/PL month formatter
 │   └── Views/
 │       ├── Main/
@@ -130,7 +134,10 @@ MacCalendarApp/
     ├── ICalParserTests.swift              # Folding, UTF-8/Polish, timezones, DURATION, RRULE
     ├── RecurrenceExpanderTests.swift      # DAILY/WEEKLY/MONTHLY/YEARLY, COUNT, UNTIL, EXDATE
     ├── TimelineLayoutHelperTests.swift    # Overlap clustering & side-by-side column geometry
-    └── CalendarStoreTests.swift           # CRUD, UID dedup import, persistence round-trips
+    ├── CalendarStoreTests.swift           # CRUD, UID dedup import, persistence round-trips
+    ├── EmbeddedHolidaysProviderTests.swift # Built-in holiday calendars
+    ├── EngineAuditTests.swift             # Time zones, BYSETPOS, all-day days, parser limits
+    └── UIAuditTests.swift                 # Series editing, deletion, links, day bucketing & rollover
 ```
 
 ---

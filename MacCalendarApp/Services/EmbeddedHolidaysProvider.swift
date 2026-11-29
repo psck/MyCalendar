@@ -7,8 +7,6 @@ public nonisolated enum EmbeddedHolidaysProvider {
     public static let ukCalendarId = "holidays-uk"
     public static let indiaCalendarId = "holidays-in"
 
-    public static let supportedYears: ClosedRange<Int> = 2026...2030
-
     public static let calendarIds: Set<String> = [
         polandCalendarId,
         ukCalendarId,

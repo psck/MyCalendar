@@ -23,37 +23,26 @@ public nonisolated enum ICalParserError: LocalizedError, Sendable {
 public nonisolated struct ICalParser: Sendable {
     public init() {}
 
-    /// Parses raw `.ics` bytes into a `ParsedICalendar`.
-    public func parse(
-        data: Data,
-        defaultCalendarId: String = "work",
-        isReadOnly: Bool = false
-    ) throws -> ParsedICalendar {
-        if data.isEmpty {
-            throw ICalParserError.emptyCalendar
-        }
-
-        let text: String
-        if let utf8 = String(data: data, encoding: .utf8) {
-            text = utf8
-        } else if let latin1 = String(data: data, encoding: .isoLatin1) {
-            text = latin1
-        } else if let cp1252 = String(data: data, encoding: .windowsCP1252) {
-            text = cp1252
-        } else {
-            throw ICalParserError.invalidEncoding
-        }
-
-        return try parse(string: text, defaultCalendarId: defaultCalendarId, isReadOnly: isReadOnly)
-    }
-
     /// Parses an `.ics` string into a `ParsedICalendar`.
     public func parse(
         string: String,
-        defaultCalendarId: String = "work",
+        defaultCalendarId: String = "",
         isReadOnly: Bool = false
     ) throws -> ParsedICalendar {
-        var cleaned = string
+        try parse(data: Data(string.utf8), defaultCalendarId: defaultCalendarId, isReadOnly: isReadOnly)
+    }
+
+    /// Parses raw `.ics` bytes into a `ParsedICalendar`.
+    public func parse(
+        data: Data,
+        defaultCalendarId: String = "",
+        isReadOnly: Bool = false
+    ) throws -> ParsedICalendar {
+        // Unfold before decoding: folding may split a multi-byte UTF-8 character. Latin-1 is the fallback.
+        let unfolded = Self.unfold(data)
+        guard var cleaned = String(data: unfolded, encoding: .utf8) ?? String(data: unfolded, encoding: .isoLatin1) else {
+            throw ICalParserError.invalidEncoding
+        }
         if cleaned.hasPrefix("\u{FEFF}") {
             cleaned.removeFirst()
         }
@@ -62,7 +51,7 @@ public nonisolated struct ICalParser: Sendable {
             throw ICalParserError.emptyCalendar
         }
 
-        let unfoldedLines = unfoldLines(cleaned)
+        let unfoldedLines = cleaned.split(separator: "\n").map(String.init)
         let hasCalendarHeader = unfoldedLines.contains {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "BEGIN:VCALENDAR"
         }
@@ -72,9 +61,10 @@ public nonisolated struct ICalParser: Sendable {
 
         var calendarName: String?
         var calendarDescription: String?
-        var calendarDefaultTimeZone: TimeZone = .current
-        var vtimezonesByTZID: [String: TimeZone] = [:]
+        var calendarDefaultTimeZone: TimeZone?
+        var vtimezonesByTZID: [String: VTimeZone] = [:]
         var events: [CalendarEvent] = []
+        var eventIndexByUID: [String: Int] = [:]
         var exceptionsByMasterUID: [String: [Date]] = [:]
         var warnings: [String] = []
 
@@ -96,6 +86,8 @@ public nonisolated struct ICalParser: Sendable {
                     currentBuilder = EventBuilder()
                 } else if component == "VTIMEZONE" && componentStack.count >= 2 && componentStack[componentStack.count - 2] == "VCALENDAR" {
                     currentTimeZoneBuilder = TimeZoneBuilder()
+                } else if component == "STANDARD" || component == "DAYLIGHT" {
+                    currentTimeZoneBuilder?.observances.append(VTimeZone.Observance(isDaylight: component == "DAYLIGHT"))
                 }
                 continue
             }
@@ -110,7 +102,13 @@ public nonisolated struct ICalParser: Sendable {
                         vtimezones: vtimezonesByTZID
                     ) {
                     case .event(let event, let masterUID, let recurrenceIdDate):
-                        events.append(event)
+                        // A repeated UID replaces the earlier event (overrides carry a suffixed UID).
+                        if let index = eventIndexByUID[event.uid] {
+                            events[index] = event
+                        } else {
+                            eventIndexByUID[event.uid] = events.count
+                            events.append(event)
+                        }
                         if let masterUID, let recurrenceIdDate {
                             exceptionsByMasterUID[masterUID, default: []].append(recurrenceIdDate)
                         }
@@ -151,7 +149,7 @@ public nonisolated struct ICalParser: Sendable {
                         calendarDescription = unescaped
                     }
                 case "X-WR-TIMEZONE":
-                    if let tz = resolveTimeZone(named: value, vtimezones: vtimezonesByTZID) {
+                    if let tz = resolveTimeZone(named: value) {
                         calendarDefaultTimeZone = tz
                     }
                 default:
@@ -167,11 +165,18 @@ public nonisolated struct ICalParser: Sendable {
             } else if (activeComponent == "STANDARD" || activeComponent == "DAYLIGHT"),
                       componentStack.contains("VTIMEZONE"),
                       var tzBuilder = currentTimeZoneBuilder {
-                if name == "TZOFFSETTO", let seconds = Self.parseUTCOffsetSeconds(value) {
-                    if activeComponent == "STANDARD" {
-                        tzBuilder.standardOffsetSeconds = seconds
-                    } else {
-                        tzBuilder.daylightOffsetSeconds = seconds
+                if let last = tzBuilder.observances.indices.last {
+                    switch name {
+                    case "TZOFFSETFROM":
+                        tzBuilder.observances[last].offsetFrom = Self.parseUTCOffsetSeconds(value)
+                    case "TZOFFSETTO":
+                        tzBuilder.observances[last].offsetTo = Self.parseUTCOffsetSeconds(value)
+                    case "DTSTART":
+                        tzBuilder.observances[last].start = Self.date(from: value, in: .gmt)
+                    case "RRULE":
+                        tzBuilder.observances[last].rule = RecurrenceRule.parse(value, timeZone: .gmt)
+                    default:
+                        break
                     }
                 }
                 currentTimeZoneBuilder = tzBuilder
@@ -203,8 +208,8 @@ public nonisolated struct ICalParser: Sendable {
                 case "DURATION":
                     builder.durationRaw = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 case "RRULE":
-                    if let parsedRule = RecurrenceRule.parse(value) {
-                        builder.recurrenceRule = parsedRule
+                    if RecurrenceRule.parse(value) != nil {
+                        builder.recurrenceRuleRaw = value
                     } else {
                         warnings.append("Skipped unsupported RRULE: \(value)")
                     }
@@ -244,24 +249,29 @@ public nonisolated struct ICalParser: Sendable {
         let value: String
     }
 
-    private func unfoldLines(_ text: String) -> [String] {
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-
-        var unfolded: [String] = []
-        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            if let first = rawLine.first, first == " " || first == "\t" {
-                if !unfolded.isEmpty {
-                    unfolded[unfolded.count - 1].append(contentsOf: rawLine.dropFirst())
-                } else {
-                    unfolded.append(String(rawLine.dropFirst()))
+    /// Normalizes CRLF / CR to LF and removes RFC 5545 folds (a line break followed by space or tab).
+    private static func unfold(_ data: Data) -> Data {
+        let bytes = [UInt8](data)
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            var byte = bytes[index]
+            index += 1
+            if byte == UInt8(ascii: "\r") {
+                if index < bytes.count, bytes[index] == UInt8(ascii: "\n") {
+                    index += 1
                 }
-            } else {
-                unfolded.append(String(rawLine))
+                byte = UInt8(ascii: "\n")
             }
+            if byte == UInt8(ascii: "\n"), index < bytes.count,
+               bytes[index] == UInt8(ascii: " ") || bytes[index] == UInt8(ascii: "\t") {
+                index += 1
+                continue
+            }
+            output.append(byte)
         }
-        return unfolded
+        return Data(output)
     }
 
     private func parseContentLine(_ line: String) -> ContentLine? {
@@ -351,13 +361,28 @@ public nonisolated struct ICalParser: Sendable {
     private struct ParsedDateValue {
         let date: Date
         let isAllDay: Bool
+        /// Zone the wall-clock time was written in; `nil` for dates and floating times.
+        var timeZone: TimeZone?
+    }
+
+    private static func date(from text: String, in timeZone: TimeZone) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        for format in ["yyyyMMdd'T'HHmmss", "yyyyMMdd'T'HHmm"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text) {
+                return date
+            }
+        }
+        return nil
     }
 
     private func parseDateValue(
         _ raw: String,
         parameters: [String: String],
-        fallbackTimeZone: TimeZone,
-        vtimezones: [String: TimeZone] = [:]
+        fallbackTimeZone: TimeZone?,
+        vtimezones: [String: VTimeZone]
     ) -> ParsedDateValue? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -380,33 +405,27 @@ public nonisolated struct ICalParser: Sendable {
             formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
             guard let date = formatter.date(from: trimmed) else { return nil }
-            return ParsedDateValue(date: date, isAllDay: false)
+            return ParsedDateValue(date: date, isAllDay: false, timeZone: .gmt)
         }
 
-        let resolvedTZ: TimeZone
-        if let tzid = parameters["TZID"], let matched = resolveTimeZone(named: tzid, vtimezones: vtimezones) {
-            resolvedTZ = matched
-        } else {
-            resolvedTZ = fallbackTimeZone
-        }
+        // The wall-clock time read as UTC, which is what VTIMEZONE transitions are compared against.
+        guard let wallTime = Self.date(from: trimmed, in: .gmt) else { return nil }
+        let zone = parameters["TZID"].flatMap {
+            resolveTimeZone(named: $0, at: wallTime, vtimezones: vtimezones)
+        } ?? fallbackTimeZone
 
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = resolvedTZ
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss"
-        if let date = formatter.date(from: trimmed) {
-            return ParsedDateValue(date: date, isAllDay: false)
-        }
-
-        formatter.dateFormat = "yyyyMMdd'T'HHmm"
-        if let date = formatter.date(from: trimmed) {
-            return ParsedDateValue(date: date, isAllDay: false)
-        }
-
-        return nil
+        // A wall time skipped by spring-forward does not format; RFC 5545 reads it with the offset before the gap.
+        let resolved = zone ?? .current
+        let date = Self.date(from: trimmed, in: resolved)
+            ?? wallTime.addingTimeInterval(-TimeInterval(resolved.secondsFromGMT(for: wallTime - 86_400)))
+        return ParsedDateValue(date: date, isAllDay: false, timeZone: zone)
     }
 
-    private func resolveTimeZone(named rawName: String, vtimezones: [String: TimeZone] = [:]) -> TimeZone? {
+    private func resolveTimeZone(
+        named rawName: String,
+        at wallTime: Date = .distantPast,
+        vtimezones: [String: VTimeZone] = [:]
+    ) -> TimeZone? {
         let trimmed = rawName
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
@@ -427,7 +446,7 @@ public nonisolated struct ICalParser: Sendable {
         }
 
         if let vtz = vtimezones[trimmed] ?? vtimezones[withoutLeadingSlash] {
-            return vtz
+            return vtz.timeZone(at: wallTime)
         }
 
         return nil
@@ -487,16 +506,83 @@ public nonisolated struct ICalParser: Sendable {
 
     private struct TimeZoneBuilder {
         var tzid: String?
-        var standardOffsetSeconds: Int?
-        var daylightOffsetSeconds: Int?
+        var observances: [VTimeZone.Observance] = []
 
-        func build() -> (String, TimeZone)? {
-            guard let tzid, !tzid.isEmpty,
-                  let offset = standardOffsetSeconds ?? daylightOffsetSeconds,
-                  let timeZone = TimeZone(secondsFromGMT: offset) else {
-                return nil
+        func build() -> (String, VTimeZone)? {
+            let usable = observances.filter { $0.offsetTo != nil }
+            guard let tzid, !tzid.isEmpty, !usable.isEmpty else { return nil }
+            return (tzid, VTimeZone(observances: usable))
+        }
+    }
+
+    /// A custom `VTIMEZONE`, answering with the Foundation zone that behaves like it around a given date.
+    /// Dates here are wall-clock times read as UTC.
+    private final class VTimeZone {
+        struct Observance {
+            let isDaylight: Bool
+            var offsetFrom: Int?
+            var offsetTo: Int?
+            var start: Date?
+            var rule: RecurrenceRule?
+        }
+
+        private let observances: [Observance]
+        private var matchesByYear: [Int: TimeZone?] = [:]
+        private let calendar = BilingualDateFormatter.makeMondayFirstCalendar(timeZone: .gmt)
+
+        init(observances: [Observance]) {
+            self.observances = observances
+        }
+
+        func timeZone(at wallTime: Date) -> TimeZone? {
+            if Set(observances.compactMap(\.offsetTo)).count > 1 {
+                let year = calendar.component(.year, from: wallTime)
+                let match = matchesByYear[year] ?? knownTimeZone(matchingYear: year)
+                matchesByYear[year] = match
+                if let match { return match }
             }
-            return (tzid, timeZone)
+            // shortcut: rules no system zone matches get that date's fixed offset, so a recurring series drifts
+            // across a transition; persist the rules if such a feed shows up.
+            return TimeZone(secondsFromGMT: offset(at: wallTime))
+        }
+
+        private func offset(at wallTime: Date) -> Int {
+            let latest = observances
+                .compactMap { observance in
+                    onsets(of: observance, upTo: wallTime).last.map { (onset: $0, offset: observance.offsetTo) }
+                }
+                .max { $0.onset < $1.onset }
+            if let offset = latest?.offset { return offset }
+
+            // Before the first transition, or no DTSTART at all.
+            let earliest = observances.filter { $0.start != nil }.min { $0.start! < $1.start! }
+            let standard = observances.first { !$0.isDaylight } ?? observances.first
+            return earliest?.offsetFrom ?? standard?.offsetTo ?? 0
+        }
+
+        /// Transitions of one observance in the two years up to `limit` (or up to its `UNTIL`).
+        private func onsets(of observance: Observance, upTo limit: Date) -> [Date] {
+            guard let start = observance.start, start <= limit else { return [] }
+            guard let rule = observance.rule else { return [start] }
+            let end = max(start, min(limit, rule.until ?? limit))
+            let window = DateInterval(start: max(start, end.addingTimeInterval(-800 * 86_400)), end: end + 1)
+            let event = CalendarEvent(title: "", startDate: start, endDate: start, recurrenceRule: rule)
+            return RecurrenceExpander().occurrences(of: event, in: window, calendar: calendar).map(\.startDate)
+        }
+
+        /// First system zone with the same offsets in `year` and the next one, checked monthly and around transitions.
+        private func knownTimeZone(matchingYear year: Int) -> TimeZone? {
+            let months = (1...24).compactMap { calendar.date(from: DateComponents(year: year, month: $0, day: 15)) }
+            guard let last = months.last else { return nil }
+            let transitions = observances.flatMap { onsets(of: $0, upTo: last) }
+                .filter { calendar.component(.year, from: $0) >= year }
+            let samples = (months + transitions.flatMap { [$0 - 86_400, $0 + 86_400] }).map { wallTime in
+                (wallTime: wallTime, offset: offset(at: wallTime))
+            }
+            let candidates = ICalParser.windowsTimeZoneMap.values.sorted() + TimeZone.knownTimeZoneIdentifiers
+            return candidates.lazy.compactMap(TimeZone.init(identifier:)).first { zone in
+                samples.allSatisfy { zone.secondsFromGMT(for: $0.wallTime - TimeInterval($0.offset)) == $0.offset }
+            }
         }
     }
 
@@ -598,7 +684,8 @@ public nonisolated struct ICalParser: Sendable {
             }
         }
 
-        guard parsedAnyComponent else { return nil }
+        // An absurd length from the file would hang everything that walks the event day by day.
+        guard parsedAnyComponent, totalSeconds <= 100 * 366 * 86_400 else { return nil }
         return sign * totalSeconds
     }
 
@@ -623,14 +710,14 @@ public nonisolated struct ICalParser: Sendable {
         var dtEndRaw: (value: String, params: [String: String])?
         var recurrenceIdRaw: (value: String, params: [String: String])?
         var durationRaw: String?
-        var recurrenceRule: RecurrenceRule?
+        var recurrenceRuleRaw: String?
         var exDateRaws: [(value: String, params: [String: String])] = []
 
         func build(
             defaultCalendarId: String,
             isReadOnly: Bool,
-            fallbackTimeZone: TimeZone,
-            vtimezones: [String: TimeZone]
+            fallbackTimeZone: TimeZone?,
+            vtimezones: [String: VTimeZone]
         ) -> EventBuildResult {
             let parser = ICalParser()
             let baseUID = (uid?.isEmpty == false) ? (uid ?? UUID().uuidString) : UUID().uuidString
@@ -734,8 +821,13 @@ public nonisolated struct ICalParser: Sendable {
                 return ""
             }()
 
+            let recurrenceRule = recurrenceRuleRaw.flatMap {
+                RecurrenceRule.parse($0, timeZone: parsedStart.timeZone ?? .current)
+            }
+
             let event = CalendarEvent(
-                id: UUID().uuidString,
+                // Subscribed events keep their id across refreshes; file imports must not clash between calendars.
+                id: isReadOnly ? "\(defaultCalendarId)#\(resolvedUID)" : UUID().uuidString,
                 uid: resolvedUID,
                 title: resolvedTitle,
                 startDate: startDate,
@@ -747,7 +839,8 @@ public nonisolated struct ICalParser: Sendable {
                 calendarId: defaultCalendarId,
                 recurrenceRule: parsedRecurrenceIdDate == nil ? recurrenceRule : nil,
                 exceptionDates: exceptionDates,
-                isReadOnly: isReadOnly
+                isReadOnly: isReadOnly,
+                timeZoneIdentifier: parsedStart.timeZone?.identifier
             )
             return .event(
                 event,
