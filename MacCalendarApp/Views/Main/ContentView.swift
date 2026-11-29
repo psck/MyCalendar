@@ -43,7 +43,7 @@ public struct ContentView: View {
         .frame(minWidth: 880, minHeight: 500)
         .toolbar {
             leadingToolbarItems
-            principalToolbarItem
+            viewModeToolbarItem
             trailingToolbarItems
         }
         .onAppear {
@@ -156,8 +156,8 @@ public struct ContentView: View {
     }
 
     @ToolbarContentBuilder
-    private var principalToolbarItem: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
+    private var viewModeToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
             Picker("Calendar View", selection: $store.viewMode) {
                 ForEach(CalendarViewMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)

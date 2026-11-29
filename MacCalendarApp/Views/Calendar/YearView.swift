@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Native macOS Calendar Year overview displaying all 12 months with bilingual English / Polish headers,
-/// Monday-first grids, zoom-responsive tile layout & fonts, and subtle event-density heat indicators.
+/// Native macOS Calendar Year overview scrolling continuously across years, 12 months each with bilingual
+/// English / Polish headers, Monday-first grids, zoom-responsive tile layout & fonts, and subtle event-density heat indicators.
 public struct YearView: View {
     private let store: CalendarStore
 
@@ -16,7 +16,6 @@ public struct YearView: View {
         let cal = store.calendar
         let year = cal.component(.year, from: store.displayedDate)
         let zoom = store.layoutDensity.scale
-        let yearData = computeYearData(year: year, calendar: cal)
 
         VStack(spacing: 0) {
             // Year Header Bar
@@ -24,7 +23,7 @@ public struct YearView: View {
 
             Divider()
 
-            // Adaptive 12-Month Grid
+            // Adaptive 12-Month Grids, one per year
             GeometryReader { geometry in
                 let spacing: CGFloat = max(10, 14 * zoom)
                 let horizontalPadding: CGFloat = 18
@@ -34,21 +33,30 @@ public struct YearView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(minimum: 150), spacing: spacing), count: columnCount)
 
                 ScrollView(.vertical) {
-                    LazyVGrid(columns: gridColumns, spacing: spacing) {
-                        ForEach(1...12, id: \.self) { monthNumber in
-                            monthTile(
-                                year: year,
-                                monthNumber: monthNumber,
-                                eventCounts: yearData.eventCounts,
-                                holidaysByDay: yearData.localHolidays,
-                                zoom: zoom,
-                                calendar: cal
-                            )
+                    LazyVStack(spacing: 0) {
+                        // shortcut: fixed scroll range, widened only to include the displayed year.
+                        ForEach(min(1900, year)...max(2200, year), id: \.self) { sectionYear in
+                            yearSection(year: sectionYear, columns: gridColumns, spacing: spacing, zoom: zoom, calendar: cal)
+                                .padding(.horizontal, horizontalPadding)
+                                .padding(.vertical, 8)
                         }
                     }
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.vertical, 16)
+                    .scrollTargetLayout()
                 }
+                // Scrolling moves the displayed year; arrows, Today and the sidebar scroll to it.
+                .scrollPosition(
+                    id: Binding<Int?>(
+                        get: { year },
+                        set: { scrolled in
+                            guard let scrolled, store.viewMode == .year else { return }
+                            let delta = scrolled - cal.component(.year, from: store.displayedDate)
+                            if delta != 0 {
+                                store.navigatePeriod(by: delta)
+                            }
+                        }
+                    ),
+                    anchor: .top
+                )
             }
         }
         .background(Color(NSColor.windowBackgroundColor))
@@ -88,6 +96,39 @@ public struct YearView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
+    }
+
+    // MARK: - Year Section
+
+    @ViewBuilder
+    private func yearSection(
+        year: Int,
+        columns: [GridItem],
+        spacing: CGFloat,
+        zoom: Double,
+        calendar: Calendar
+    ) -> some View {
+        let yearData = computeYearData(year: year, calendar: calendar)
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(year))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+
+            LazyVGrid(columns: columns, spacing: spacing) {
+                ForEach(1...12, id: \.self) { monthNumber in
+                    monthTile(
+                        year: year,
+                        monthNumber: monthNumber,
+                        eventCounts: yearData.eventCounts,
+                        holidaysByDay: yearData.localHolidays,
+                        zoom: zoom,
+                        calendar: calendar
+                    )
+                }
+            }
+        }
     }
 
     // MARK: - Month Tile
