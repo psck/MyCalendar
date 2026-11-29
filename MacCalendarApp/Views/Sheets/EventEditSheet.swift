@@ -197,30 +197,27 @@ public struct EventEditSheet: View {
             preservedRule = nil
         }
 
-        var count: Int?
-        var until: Date?
-        switch repeatEndOption {
-        case .never:
-            break
-        case .onDate:
-            let cal = store.calendar
-            let clampedUntil = max(repeatUntilDate, startDate)
-            until = cal.date(bySettingHour: 23, minute: 59, second: 59, of: clampedUntil) ?? clampedUntil
-        case .afterCount:
-            count = max(1, repeatCount)
-        }
-
         return RecurrenceRule(
             frequency: frequency,
             interval: max(1, repeatInterval),
-            count: count,
-            until: until,
+            count: repeatEndOption == .afterCount ? max(1, repeatCount) : nil,
+            // The picker's raw value; `reconciled(with:calendar:)` turns it into the saved UNTIL.
+            until: repeatEndOption == .onDate ? repeatUntilDate : nil,
             byDay: preservedRule?.byDay ?? [],
             byMonthDay: preservedRule?.byMonthDay ?? [],
             byMonth: preservedRule?.byMonth ?? [],
             weekStart: preservedRule?.weekStart ?? .monday,
             bySetPos: preservedRule?.bySetPos
         )
+    }
+
+    /// Zone the series repeats in, so "End Date" names a day of the series rather than of this Mac.
+    private var repeatTimeZone: TimeZone {
+        guard !isAllDay, eventToEdit?.recurrenceRule != nil,
+              let zone = eventToEdit?.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) else {
+            return .current
+        }
+        return zone
     }
 
     public var body: some View {
@@ -428,6 +425,7 @@ public struct EventEditSheet: View {
                         in: startDate...,
                         displayedComponents: [.date]
                     )
+                    .environment(\.timeZone, repeatTimeZone)
                     .disabled(isReadOnly)
                 case .afterCount:
                     Stepper(value: $repeatCount, in: 1...999) {
@@ -583,7 +581,7 @@ public struct EventEditSheet: View {
                 isReadOnly: false,
                 timeZoneIdentifier: existing.timeZoneIdentifier
             )
-            store.updateEvent(updated)
+            store.updateEvent(updated.reconciled(with: existing, calendar: cal))
         } else {
             let created = CalendarEvent(
                 title: trimmedTitle,
@@ -597,7 +595,7 @@ public struct EventEditSheet: View {
                 recurrenceRule: builtRecurrenceRule,
                 isReadOnly: false
             )
-            store.addEvent(created)
+            store.addEvent(created.reconciled(with: nil, calendar: cal))
         }
 
         dismiss()
@@ -621,5 +619,104 @@ public struct EventEditSheet: View {
         }
 
         return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: baseDate) ?? baseDate
+    }
+}
+
+nonisolated extension CalendarEvent {
+    /// Makes an edited event's series fit the `original` it was edited from (`nil` for a new event).
+    /// On input `recurrenceRule.until` is the date picker's raw value. Days are judged in the event's own zone.
+    func reconciled(with original: CalendarEvent?, calendar: Calendar) -> CalendarEvent {
+        var event = self
+        guard var rule = recurrenceRule else { return event }
+        let oldRule = original?.recurrenceRule
+        // A one-off's zone only fixed its instant; a series made from it follows the viewer's clock.
+        if original != nil && oldRule == nil { event.timeZoneIdentifier = nil }
+
+        func zoned(_ item: CalendarEvent) -> Calendar {
+            var result = calendar
+            if let zone = item.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) { result.timeZone = zone }
+            return result
+        }
+        let newCalendar = zoned(event)
+        func lastSecond(of date: Date) -> Date {
+            newCalendar.date(bySettingHour: 23, minute: 59, second: 59, of: date) ?? date
+        }
+
+        let isUntilUntouched = rule.until == oldRule?.until
+        if let until = rule.until, !isUntilUntouched {
+            rule.until = lastSecond(of: max(until, event.startDate))
+        }
+
+        if let original, oldRule != nil,
+           original.startDate != event.startDate || original.isAllDay != event.isAllDay {
+            let oldCalendar = zoned(original)
+            /// The calendar day `date` had in the original, as a midnight of the new calendar.
+            func carriedDay(_ date: Date) -> Date {
+                newCalendar.date(from: oldCalendar.dateComponents([.year, .month, .day], from: date)) ?? date
+            }
+            let oldStartDay = carriedDay(original.startDate)
+            let newStartDay = newCalendar.startOfDay(for: event.startDate)
+            let dayChanged = oldStartDay != newStartDay
+
+            /// Whether the rule's limits, anchored at the new start, produce `day`.
+            func isOnPattern(_ day: Date) -> Bool {
+                var pattern = rule
+                (pattern.interval, pattern.count, pattern.until) = (1, nil, nil)
+                let probe = CalendarEvent(title: "", startDate: newStartDay, endDate: newStartDay, recurrenceRule: pattern)
+                let range = DateInterval(start: day, duration: 1)
+                return !RecurrenceExpander().occurrences(of: probe, in: range, calendar: newCalendar).isEmpty
+            }
+            func mondayIndex(_ date: Date) -> Int {
+                (newCalendar.component(.weekday, from: date) + 5) % 7
+            }
+
+            // The chosen date must be an occurrence: swap the weekly weekday, otherwise drop the limits.
+            if dayChanged && !isOnPattern(newStartDay) {
+                if rule.frequency == .weekly {
+                    let oldWeekday = RecurrenceWeekday.allCases[mondayIndex(oldStartDay)]
+                    let newWeekday = RecurrenceWeekday.allCases[mondayIndex(newStartDay)]
+                    rule.byDay = rule.byDay.map { $0.weekday == oldWeekday ? ByDayRule(weekday: newWeekday) : $0 }
+                }
+                if !isOnPattern(newStartDay) {
+                    (rule.byDay, rule.byMonthDay, rule.byMonth, rule.bySetPos) = ([], [], [], nil)
+                }
+            }
+
+            /// Where a day of the old series lands in the new one.
+            func movedDay(_ date: Date) -> Date {
+                let day = carriedDay(date)
+                guard dayChanged, !isOnPattern(day) else { return day }
+                var parts = newCalendar.dateComponents([.year, .month, .day], from: day)
+                let start = newCalendar.dateComponents([.month, .day], from: newStartDay)
+                switch rule.frequency {
+                case .daily:
+                    return day
+                case .weekly:
+                    let offset = mondayIndex(newStartDay) - mondayIndex(oldStartDay)
+                    return newCalendar.date(byAdding: .day, value: offset, to: day) ?? day
+                case .monthly:
+                    parts.day = start.day
+                case .yearly:
+                    (parts.month, parts.day) = (start.month, start.day)
+                }
+                return newCalendar.date(from: parts) ?? day
+            }
+
+            let time = newCalendar.dateComponents([.hour, .minute, .second], from: event.startDate)
+            event.exceptionDates = event.exceptionDates.compactMap { excluded in
+                let day = movedDay(excluded)
+                if dayChanged && day == newStartDay { return nil }
+                var parts = newCalendar.dateComponents([.year, .month, .day], from: day)
+                (parts.hour, parts.minute, parts.second) = (time.hour, time.minute, time.second)
+                return newCalendar.date(from: parts)
+            }
+            // A moved series must not lose its last instance to an UNTIL the user never touched.
+            if isUntilUntouched, let until = rule.until {
+                rule.until = max(until, lastSecond(of: movedDay(until)))
+            }
+        }
+
+        event.recurrenceRule = rule
+        return event
     }
 }

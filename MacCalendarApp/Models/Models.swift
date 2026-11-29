@@ -267,6 +267,25 @@ public nonisolated struct EventOccurrence: Identifiable, Hashable, Sendable {
     public var isReadOnly: Bool { event.isReadOnly }
 }
 
+public nonisolated extension EventOccurrence {
+    /// Day starts within `[firstDay, end)` that this occurrence covers. Clamped to that window, so a
+    /// file's far-off start or end never makes the walk longer than what is on screen.
+    func coveredDays(from firstDay: Date, to end: Date, calendar: Calendar) -> [Date] {
+        var day = max(calendar.startOfDay(for: startDate), firstDay)
+        if endDate <= startDate {
+            return day < end ? [day] : []
+        }
+
+        var days: [Date] = []
+        while day < end && day < endDate {
+            days.append(day)
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return days
+    }
+}
+
 /// Primary calendar presentation modes.
 public nonisolated enum CalendarViewMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case day = "Day"

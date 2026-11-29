@@ -10,6 +10,12 @@ public nonisolated enum CalendarStoreError: LocalizedError {
     }
 }
 
+/// A destructive action waiting for the user's confirmation.
+public nonisolated enum PendingDeletion: Equatable, Sendable {
+    case event(CalendarEvent)
+    case calendar(CalendarItem)
+}
+
 /// Central `@Observable` application store managing calendars, events, view navigation,
 /// preferences, local persistence, `.ics` imports, and remote iCal subscriptions.
 @Observable
@@ -69,6 +75,7 @@ public final class CalendarStore {
             isPresentingSubscribeSheet = false
             isPresentingFileImporter = false
             pendingImport = nil
+            pendingDeletion = nil
         }
     }
 
@@ -95,6 +102,12 @@ public final class CalendarStore {
     public var isPresentingSubscribeSheet: Bool = false
     public var isPresentingFileImporter: Bool = false
     public var pendingImport: ParsedICalendar?
+    /// Set by popovers and context menus; confirmed by the main window, which outlives them.
+    public var pendingDeletion: PendingDeletion? {
+        didSet {
+            if isReadOnly && pendingDeletion != nil { pendingDeletion = nil }
+        }
+    }
 
     // MARK: - Calendar Configuration & Dependencies
 
@@ -348,6 +361,16 @@ public final class CalendarStore {
             editingCalendar = nil
         }
         persist()
+    }
+
+    /// Carries out a confirmed deletion.
+    public func delete(_ deletion: PendingDeletion) {
+        switch deletion {
+        case .event(let event):
+            deleteEvent(id: event.id)
+        case .calendar(let item):
+            deleteCalendar(id: item.id)
+        }
     }
 
     public func toggleCalendarVisibility(id: String) {

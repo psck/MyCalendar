@@ -34,8 +34,7 @@ public struct MenuBarCalendarView: View {
                 onNavigateMonth: { delta in
                     shiftDisplayedMonth(by: delta)
                 },
-                showHeader: false,
-                isCompact: false
+                showHeader: false
             )
             .padding(.horizontal, 10)
             .padding(.bottom, 10)

@@ -91,6 +91,19 @@ public struct ContentView: View {
                 }
             }
         }
+        .confirmationDialog(
+            store.pendingDeletion?.dialogTitle ?? "",
+            isPresented: hasPendingDeletionBinding,
+            titleVisibility: .visible,
+            presenting: store.pendingDeletion
+        ) { deletion in
+            Button(deletion.actionTitle, role: .destructive) {
+                store.delete(deletion)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { deletion in
+            Text(deletion.message)
+        }
         .alert("Calendar Notice", isPresented: hasErrorBinding) {
             Button("OK", role: .cancel) {
                 store.lastErrorMessage = nil
@@ -410,6 +423,17 @@ public struct ContentView: View {
         )
     }
 
+    private var hasPendingDeletionBinding: Binding<Bool> {
+        Binding(
+            get: { store.pendingDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    store.pendingDeletion = nil
+                }
+            }
+        )
+    }
+
     private var hasErrorBinding: Binding<Bool> {
         Binding(
             get: { store.lastErrorMessage != nil },
@@ -419,6 +443,39 @@ public struct ContentView: View {
                 }
             }
         )
+    }
+}
+
+// MARK: - Deletion Confirmation Text
+
+private extension PendingDeletion {
+    var dialogTitle: String {
+        switch self {
+        case .event:
+            return "Delete this event?"
+        case .calendar(let item):
+            return item.isSubscribed ? "Unsubscribe from \"\(item.name)\"?" : "Delete \"\(item.name)\"?"
+        }
+    }
+
+    var actionTitle: String {
+        switch self {
+        case .event: return "Delete Event"
+        case .calendar(let item): return item.isSubscribed ? "Unsubscribe" : "Delete Calendar"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .event(let event):
+            return event.recurrenceRule != nil
+                ? "This will permanently remove this recurring event and all of its occurrences."
+                : "This action cannot be undone."
+        case .calendar(let item):
+            return item.isSubscribed
+                ? "The calendar and its events will be removed from this Mac."
+                : "This will permanently remove the calendar and all of its events."
+        }
     }
 }
 

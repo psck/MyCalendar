@@ -99,7 +99,7 @@ public struct WeekView: View {
                 .frame(width: gutterWidth)
 
             ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
-                let isToday = calendar.isDateInToday(day)
+                let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
                 let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
                 let isWeekend = index >= 5
                 let holidays = holidaysByDay[day] ?? []
@@ -301,7 +301,7 @@ public struct WeekView: View {
         calendar: Calendar
     ) -> some View {
         let totalHeight = hourHeight * 24.0
-        let todayIndex = weekDays.firstIndex { calendar.isDateInToday($0) }
+        let todayIndex = weekDays.firstIndex { DockIconManager.shared.isToday($0, calendar: calendar) }
 
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let now = context.date
@@ -590,10 +590,7 @@ public struct WeekView: View {
 
     private func openNewEvent(on day: Date, hour: Int, calendar: Calendar) {
         store.selectedDate = day
-        let initialDate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
-        store.newEventInitialDate = initialDate
-        store.editingEvent = nil
-        store.isPresentingNewEventSheet = true
+        store.presentNewEventSheet(initialDate: calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day)
     }
 
     private func currentMinutesOfDay(for date: Date, calendar: Calendar) -> Double {
@@ -628,32 +625,14 @@ public struct WeekView: View {
 
         for occurrence in occurrences {
             let isLocalHoliday = store.isLocalPublicHoliday(occurrence)
-            let startDay = max(calendar.startOfDay(for: occurrence.startDate), firstDay)
-            var cursor = startDay
-
-            if occurrence.endDate <= occurrence.startDate {
-                if cursor < weekEnd {
-                    if isLocalHoliday {
-                        localHolidays[cursor, default: []].append(occurrence)
-                    } else if occurrence.isAllDay {
-                        allDay[cursor, default: []].append(occurrence)
-                    } else {
-                        timed[cursor, default: []].append(occurrence)
-                    }
-                }
-                continue
-            }
-
-            while cursor < weekEnd && cursor < occurrence.endDate {
+            for day in occurrence.coveredDays(from: firstDay, to: weekEnd, calendar: calendar) {
                 if isLocalHoliday {
-                    localHolidays[cursor, default: []].append(occurrence)
+                    localHolidays[day, default: []].append(occurrence)
                 } else if occurrence.isAllDay {
-                    allDay[cursor, default: []].append(occurrence)
+                    allDay[day, default: []].append(occurrence)
                 } else {
-                    timed[cursor, default: []].append(occurrence)
+                    timed[day, default: []].append(occurrence)
                 }
-                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-                cursor = nextDay
             }
         }
 

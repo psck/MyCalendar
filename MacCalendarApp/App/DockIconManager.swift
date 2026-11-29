@@ -3,29 +3,35 @@ import Foundation
 import Observation
 
 /// Dynamically renders and maintains the macOS Dock tile icon showing the current month and day,
-/// refreshing automatically at midnight and upon system wake.
+/// refreshing automatically when the calendar day changes and upon system wake.
 @Observable
 @MainActor
 public final class DockIconManager {
     public static let shared = DockIconManager()
 
-    /// Current calendar day number (1...31), kept up to date for both the Dock icon and Menu Bar label.
-    public private(set) var currentDayNumber: Int
+    /// Start of the current day, refreshed on day change and wake. Drives the Dock icon, the
+    /// Menu Bar label and the "Today" highlight in every calendar view.
+    public private(set) var today: Date
 
-    /// Timestamp of the most recent Dock icon refresh.
-    public private(set) var lastUpdatedDate: Date?
+    /// Current calendar day number (1...31).
+    public var currentDayNumber: Int {
+        BilingualDateFormatter.makeMondayFirstCalendar().component(.day, from: today)
+    }
 
     @ObservationIgnored private var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
-    @ObservationIgnored private var midnightTimerTask: Task<Void, Never>?
     @ObservationIgnored private var isStarted: Bool = false
 
     public init() {
-        let calendar = BilingualDateFormatter.makeMondayFirstCalendar()
-        self.currentDayNumber = calendar.component(.day, from: Date())
+        self.today = BilingualDateFormatter.makeMondayFirstCalendar().startOfDay(for: Date())
     }
 
-    /// Starts rendering the live Dock icon and subscribes to day-change, wake, and midnight rollover events.
+    /// Observable replacement for `Calendar.isDateInToday`: views using it re-render when the day changes.
+    public func isToday(_ date: Date, calendar: Calendar) -> Bool {
+        calendar.isDate(date, inSameDayAs: today)
+    }
+
+    /// Starts rendering the live Dock icon and subscribes to day-change and wake events.
     public func start() {
         updateIcon(for: Date())
         guard !isStarted else { return }
@@ -48,37 +54,21 @@ public final class DockIconManager {
                 self.updateIcon(for: Date())
             }
         }
-
-        midnightTimerTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let delay = Self.secondsUntilNextMidnight(from: Date())
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-                } catch {
-                    break
-                }
-                guard let self, !Task.isCancelled else { break }
-                self.updateIcon(for: Date())
-            }
-        }
     }
 
-    /// Cancels all scheduled Dock icon refresh observers and timers.
+    /// Cancels the Dock icon refresh observers.
     public func stop() {
         dayChangeTask?.cancel()
         dayChangeTask = nil
         wakeTask?.cancel()
         wakeTask = nil
-        midnightTimerTask?.cancel()
-        midnightTimerTask = nil
         isStarted = false
     }
 
     /// Renders the calendar icon for `date` and applies it to `NSApplication.shared.applicationIconImage`.
     public func updateIcon(for date: Date = Date()) {
         let calendar = BilingualDateFormatter.makeMondayFirstCalendar()
-        currentDayNumber = calendar.component(.day, from: date)
-        lastUpdatedDate = date
+        today = calendar.startOfDay(for: date)
 
         let renderedImage = renderCalendarIcon(for: date)
         NSApplication.shared.applicationIconImage = renderedImage
@@ -219,16 +209,5 @@ public final class DockIconManager {
         let image = NSImage(size: canvasSize)
         image.addRepresentation(bitmapRep)
         return image
-    }
-
-    // MARK: - Helpers
-
-    private static func secondsUntilNextMidnight(from now: Date) -> TimeInterval {
-        let calendar = BilingualDateFormatter.makeMondayFirstCalendar()
-        let startOfToday = calendar.startOfDay(for: now)
-        let nextMidnight = calendar.date(byAdding: .day, value: 1, to: startOfToday)
-            ?? now.addingTimeInterval(24 * 60 * 60)
-        // Add a 1-second margin past midnight so date components have definitively rolled over.
-        return max(nextMidnight.timeIntervalSince(now) + 1.0, 5.0)
     }
 }

@@ -176,8 +176,8 @@ public struct SidebarView: View {
             }
 
             Divider()
-            Button("Delete Calendar", role: .destructive) {
-                store.deleteCalendar(id: item.id)
+            Button("Delete Calendar…", role: .destructive) {
+                store.pendingDeletion = .calendar(item)
             }
             .disabled(store.isReadOnly)
         }
@@ -381,8 +381,8 @@ public struct SidebarView: View {
 
             Divider()
 
-            Button("Unsubscribe", role: .destructive) {
-                store.deleteCalendar(id: item.id)
+            Button("Unsubscribe…", role: .destructive) {
+                store.pendingDeletion = .calendar(item)
             }
             .disabled(store.isReadOnly)
         }

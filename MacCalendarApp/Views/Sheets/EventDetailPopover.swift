@@ -46,12 +46,15 @@ public struct EventDetailPopover: View {
         occurrence.notes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var resolvedURL: URL? {
-        let trimmed = occurrence.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let url = URL(string: trimmed),
+    private var trimmedURL: String {
+        occurrence.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Event links come from outside files, so only web, mail, phone and meeting schemes are clickable.
+    nonisolated static func linkURL(from raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(),
-              !scheme.isEmpty else {
+              ["http", "https", "mailto", "tel", "msteams", "zoommtg"].contains(scheme) else {
             return nil
         }
         return url
@@ -92,12 +95,20 @@ public struct EventDetailPopover: View {
                 }
             }
 
-            if let url = resolvedURL {
+            if !trimmedURL.isEmpty {
                 detailRow(systemImage: "link") {
-                    Link(destination: url) {
-                        Text(url.absoluteString)
+                    if let url = Self.linkURL(from: trimmedURL) {
+                        Link(destination: url) {
+                            Text(url.absoluteString)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    } else {
+                        Text(trimmedURL)
                             .font(.subheadline)
-                            .lineLimit(1)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
                             .truncationMode(.middle)
                     }
                 }
@@ -213,10 +224,10 @@ public struct EventDetailPopover: View {
         HStack {
             if !occurrence.isReadOnly && !store.isReadOnly {
                 Button(role: .destructive) {
-                    store.deleteEvent(id: occurrence.event.id)
+                    store.pendingDeletion = .event(occurrence.event)
                     closePopover()
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label("Delete…", systemImage: "trash")
                 }
                 .buttonStyle(.bordered)
                 .tint(.red)
