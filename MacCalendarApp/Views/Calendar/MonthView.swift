@@ -10,14 +10,25 @@ public struct MonthView: View {
     @State private var activeEventPopoverKey: String?
     @State private var activeOverflowDay: Date?
     @State private var overflowInspectedOccurrence: EventOccurrence?
+    @State private var topWeek: Int
 
     public init(store: CalendarStore) {
         self.store = store
+        _topWeek = State(initialValue: Self.firstWeek(for: store))
+    }
+
+    /// The week holding the 1st of the displayed month, shown at the top after a jump.
+    private static func firstWeek(for store: CalendarStore) -> Int {
+        let calendar = store.calendar
+        let month = calendar.dateComponents([.year, .month], from: store.displayedDate)
+        return ScrollIndex.week(of: calendar.date(from: month) ?? store.displayedDate, calendar: calendar)
     }
 
     public var body: some View {
         let cal = store.calendar
-        let weeks = makeWeeks(for: store.displayedDate, calendar: cal)
+        let target = Self.firstWeek(for: store)
+        // Computed once per scroll step for the visible rows and a buffer around them.
+        let weeks = (topWeek - 4...topWeek + 12).map { ScrollIndex.weekDates(week: $0, calendar: cal) }
         let gridData = computeMonthData(for: weeks, calendar: cal)
         let zoom = store.layoutDensity.scale
 
@@ -30,25 +41,35 @@ public struct MonthView: View {
 
             Divider()
 
-            // Month Grid (Compact and Normal fill the window; Large uses tall rows and scrolls)
+            // Weeks scroll continuously; six rows fill the window (Large uses taller rows).
             GeometryReader { geometry in
-                let rowCount = CGFloat(max(1, weeks.count))
-                let fitHeight = max(280, geometry.size.height) / rowCount
                 let isLarge = store.layoutDensity == .large
-                let rowHeight = max(isLarge ? 140 : 56, fitHeight)
-                let grid = monthGridContent(
-                    weeks: weeks,
-                    eventsByDay: gridData.events,
-                    holidaysByDay: gridData.localHolidays,
-                    rowHeight: rowHeight,
-                    zoom: zoom,
-                    calendar: cal
-                )
+                let rowHeight = max(isLarge ? 140 : 56, geometry.size.height / 6)
+                let visibleRows = Int(geometry.size.height / rowHeight)
 
-                if isLarge {
-                    ScrollView(.vertical) { grid }
-                } else {
-                    grid
+                SteppedScrollView(
+                    axis: .vertical,
+                    range: ScrollIndex.weekRange(including: target, calendar: cal),
+                    itemLength: rowHeight,
+                    target: target,
+                    jumpToken: store.navigationRequest,
+                    onStep: { week, byUser in
+                        topWeek = week
+                        guard byUser else { return }
+                        let month = ScrollIndex.shownMonth(topWeek: week, visibleRows: visibleRows, calendar: cal)
+                        if !cal.isDate(month, equalTo: store.displayedDate, toGranularity: .month) {
+                            store.showScrolledDate(month)
+                        }
+                    }
+                ) { week in
+                    weekRow(
+                        ScrollIndex.weekDates(week: week, calendar: cal),
+                        eventsByDay: gridData.events,
+                        holidaysByDay: gridData.localHolidays,
+                        rowHeight: rowHeight,
+                        zoom: zoom,
+                        calendar: cal
+                    )
                 }
             }
         }
@@ -90,49 +111,43 @@ public struct MonthView: View {
     // MARK: - Grid
 
     @ViewBuilder
-    private func monthGridContent(
-        weeks: [[Date]],
+    private func weekRow(
+        _ week: [Date],
         eventsByDay: [Date: [EventOccurrence]],
         holidaysByDay: [Date: [EventOccurrence]],
         rowHeight: CGFloat,
         zoom: Double,
         calendar: Calendar
     ) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(weeks.enumerated()), id: \.offset) { rowIndex, week in
-                HStack(spacing: 0) {
-                    ForEach(Array(week.enumerated()), id: \.element) { colIndex, day in
-                        dayCell(
-                            for: day,
-                            occurrences: eventsByDay[day] ?? [],
-                            localHolidays: holidaysByDay[day] ?? [],
-                            isWeekend: colIndex >= 5,
-                            isCurrentMonth: calendar.isDate(day, equalTo: store.displayedDate, toGranularity: .month),
-                            isToday: DockIconManager.shared.isToday(day, calendar: calendar),
-                            isSelected: calendar.isDate(day, inSameDayAs: store.selectedDate),
-                            rowHeight: rowHeight,
-                            zoom: zoom,
-                            calendar: calendar
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: rowHeight)
-                        .overlay(alignment: .trailing) {
-                            if colIndex < 6 {
-                                Rectangle()
-                                    .fill(Color(NSColor.separatorColor).opacity(0.6))
-                                    .frame(width: 0.5)
-                            }
-                        }
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    if rowIndex < weeks.count - 1 {
+        HStack(spacing: 0) {
+            ForEach(Array(week.enumerated()), id: \.element) { colIndex, day in
+                dayCell(
+                    for: day,
+                    occurrences: eventsByDay[day] ?? [],
+                    localHolidays: holidaysByDay[day] ?? [],
+                    isWeekend: colIndex >= 5,
+                    isCurrentMonth: calendar.isDate(day, equalTo: store.displayedDate, toGranularity: .month),
+                    isToday: DockIconManager.shared.isToday(day, calendar: calendar),
+                    isSelected: calendar.isDate(day, inSameDayAs: store.selectedDate),
+                    rowHeight: rowHeight,
+                    zoom: zoom,
+                    calendar: calendar
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: rowHeight)
+                .overlay(alignment: .trailing) {
+                    if colIndex < 6 {
                         Rectangle()
                             .fill(Color(NSColor.separatorColor).opacity(0.6))
-                            .frame(height: 0.5)
+                            .frame(width: 0.5)
                     }
                 }
             }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(NSColor.separatorColor).opacity(0.6))
+                .frame(height: 0.5)
         }
     }
 
@@ -197,6 +212,14 @@ public struct MonthView: View {
                 }
 
                 Spacer(minLength: 2)
+
+                if !TimelineLayoutHelper.conflictingIDs(occurrences).isEmpty {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 7, height: 7)
+                        .help("Overlapping events")
+                        .accessibilityLabel("Overlapping events")
+                }
 
                 ZStack {
                     if isToday {
@@ -547,44 +570,6 @@ public struct MonthView: View {
     private func openNewEvent(on day: Date, calendar: Calendar) {
         store.selectedDate = day
         store.presentNewEventSheet(initialDate: calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day)
-    }
-
-    private func makeWeeks(for date: Date, calendar: Calendar) -> [[Date]] {
-        let components = calendar.dateComponents([.year, .month], from: date)
-        guard let firstOfMonth = calendar.date(from: components),
-              let dayRange = calendar.range(of: .day, in: .month, for: firstOfMonth),
-              let lastOfMonth = calendar.date(byAdding: .day, value: dayRange.count - 1, to: firstOfMonth) else {
-            return []
-        }
-
-        let firstWeekday = calendar.component(.weekday, from: firstOfMonth)
-        let leadingDays = (firstWeekday + 5) % 7
-        guard let gridStart = calendar.date(byAdding: .day, value: -leadingDays, to: firstOfMonth) else {
-            return []
-        }
-
-        let lastWeekday = calendar.component(.weekday, from: lastOfMonth)
-        let trailingDays = (7 - ((lastWeekday + 5) % 7 + 1))
-        let totalDays = leadingDays + dayRange.count + trailingDays
-        let weekCount = max(5, Int(ceil(Double(totalDays) / 7.0)))
-
-        var weeks: [[Date]] = []
-        weeks.reserveCapacity(weekCount)
-
-        for weekIndex in 0..<weekCount {
-            var row: [Date] = []
-            row.reserveCapacity(7)
-            for dayIndex in 0..<7 {
-                let offset = weekIndex * 7 + dayIndex
-                if let cellDate = calendar.date(byAdding: .day, value: offset, to: gridStart) {
-                    row.append(calendar.startOfDay(for: cellDate))
-                }
-            }
-            if row.count == 7 {
-                weeks.append(row)
-            }
-        }
-        return weeks
     }
 
     private func computeMonthData(

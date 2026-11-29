@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Sheet for creating a new local calendar or editing an existing local/subscribed calendar's metadata.
+/// Sheet for creating a new local calendar or editing an existing local calendar's metadata.
 public struct CalendarEditSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -9,7 +9,6 @@ public struct CalendarEditSheet: View {
 
     @State private var name: String
     @State private var selectedHexColor: String
-    @State private var refreshInterval: CalendarRefreshInterval
 
     public init(
         store: CalendarStore,
@@ -21,7 +20,6 @@ public struct CalendarEditSheet: View {
         let defaultHex = CalendarItem.colorPalette.first?.hex ?? "#0A84FF"
         _name = State(initialValue: calendarToEdit?.name ?? "")
         _selectedHexColor = State(initialValue: calendarToEdit?.hexColor ?? defaultHex)
-        _refreshInterval = State(initialValue: calendarToEdit?.refreshInterval ?? .hourly)
     }
 
     private var isEditing: Bool {
@@ -31,15 +29,6 @@ public struct CalendarEditSheet: View {
     private var liveCalendar: CalendarItem? {
         guard let calendarToEdit else { return nil }
         return store.calendarItem(for: calendarToEdit.id) ?? calendarToEdit
-    }
-
-    private var isSubscribed: Bool {
-        liveCalendar?.isSubscribed == true
-    }
-
-    private var isSyncing: Bool {
-        guard let id = liveCalendar?.id else { return false }
-        return store.syncingCalendarIds.contains(id)
     }
 
     private var canSave: Bool {
@@ -78,10 +67,6 @@ public struct CalendarEditSheet: View {
                     }
                     .padding(.vertical, 4)
                 }
-
-                if isSubscribed, let subscribedCalendar = liveCalendar {
-                    subscriptionSection(for: subscribedCalendar)
-                }
             }
             .formStyle(.grouped)
             .navigationTitle(isEditing ? "Edit Calendar" : "New Calendar")
@@ -102,74 +87,7 @@ public struct CalendarEditSheet: View {
                 }
             }
         }
-        .frame(minWidth: 400, idealWidth: 430, minHeight: isSubscribed ? 460 : 320, idealHeight: isSubscribed ? 490 : 340)
-    }
-
-    private func subscriptionSection(for calendar: CalendarItem) -> some View {
-        Section("Subscription") {
-            Picker("Auto-Refresh", selection: $refreshInterval) {
-                ForEach(CalendarRefreshInterval.allCases) { interval in
-                    Text(interval.displayName).tag(interval)
-                }
-            }
-
-            if let url = calendar.subscriptionURL, !url.isEmpty {
-                LabeledContent("Feed URL") {
-                    Text(url)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .multilineTextAlignment(.trailing)
-                        .textSelection(.enabled)
-                }
-            }
-
-            LabeledContent("Sync Status") {
-                if isSyncing {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Syncing…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if let error = calendar.lastSyncError, !error.isEmpty {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Label("Sync Failed", systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
-                } else if let lastSyncedAt = calendar.lastSyncedAt {
-                    Label(
-                        lastSyncedAt.formatted(date: .abbreviated, time: .shortened),
-                        systemImage: "checkmark.circle.fill"
-                    )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("Not yet synced")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button {
-                    Task {
-                        await store.refreshSubscription(calendarId: calendar.id)
-                    }
-                } label: {
-                    Label("Refresh Now", systemImage: "arrow.clockwise")
-                }
-                .disabled(isSyncing)
-            }
-        }
+        .frame(minWidth: 400, idealWidth: 430, minHeight: 320, idealHeight: 340)
     }
 
     private func saveCalendar() {
@@ -179,9 +97,6 @@ public struct CalendarEditSheet: View {
         if var existing = liveCalendar {
             existing.name = trimmedName
             existing.hexColor = selectedHexColor
-            if existing.isSubscribed {
-                existing.refreshInterval = refreshInterval
-            }
             store.updateCalendar(existing)
         } else {
             let created = CalendarItem(

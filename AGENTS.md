@@ -27,17 +27,21 @@ MacCalendarApp exists to let its user quickly **see** what is going on and **dis
 2. **Zero System Privileges & Strict Sandboxing**
    - `ENABLE_APP_SANDBOX = YES` must remain enabled at all times.
    - Allowed sandbox capabilities are strictly limited to:
-     - `ENABLE_USER_SELECTED_FILES = readonly` (for `.ics` file open panel and drag-and-drop import)
+     - `ENABLE_USER_SELECTED_FILES = readwrite` (`.ics` import, and writing logs to a user-chosen folder)
+     - `com.apple.security.files.bookmarks.app-scope` (remembering that log folder; in `MacCalendarApp.entitlements`)
      - `ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES` (for `https://` / `webcal://` iCal feed subscriptions)
    - **NO EventKit**: Never import `EventKit` or request Calendar, Reminders, Contacts, Location, or Full Disk Access permissions.
-   - Store all local application data inside the app's own `Application Support/MacCalendarApp/calendar-store.json`.
+   - Store all local application data inside the app's own `Application Support/MacCalendarApp/` (`calendar-store.json`, `Logs/`).
+   - Subscription secrets go to the Keychain through `CredentialStore`; never into JSON or logs. Log URLs only through `AppLog.redact(url:)`.
+   - `NSAllowsArbitraryLoads` exists only for per-subscription opt-ins; `SubscriptionService` must keep upgrading `http://` to `https://` otherwise.
 
 3. **Bilingual English / Polish Month & ISO-8601 Week Invariant**
    - Always format months through `BilingualDateFormatter` — never scatter ad-hoc `DateFormatter` month strings across views.
    - Every month header must display both English and Polish nominative names in the exact canonical form:
      - `January / Styczeń`, `February / Luty`, `March / Marzec`, `April / Kwiecień`, `May / Maj`, `June / Czerwiec`, `July / Lipiec`, `August / Sierpień`, `September / Wrzesień`, `October / Październik`, `November / Listopad`, `December / Grudzień`.
    - Full month-year headers use the format `November / Listopad 2026`.
-   - All calendar grids and week calculations must use **Monday as the first day of the week** (ISO-8601, `firstWeekday = 2`) with English weekday abbreviations (`MON`–`SUN`).
+   - All calendar grids and week calculations must use **Monday as the first day of the week** (ISO-8601, `firstWeekday = 2`) with English weekday abbreviations (`MON`–`SUN`)
+   - Exception (owner decision): the Week view opens and jumps to Monday-first weeks, but scrolling sideways moves it one day at a time, so the 7 visible days may start on any weekday.
 
 4. **Pure-Swift RFC 5545 Parsing & Recurrence Expansion**
    - Keep `ICalParser` and `RecurrenceExpander` pure, deterministic, and independent of SwiftUI/AppKit so they are fast and trivial to unit test.
@@ -68,12 +72,17 @@ MacCalendarApp exists to let its user quickly **see** what is going on and **dis
 | `MacCalendarApp/App/DockIconManager.swift` | Renders dynamic month/day macOS Dock icon and schedules midnight updates |
 | `MacCalendarApp/Models/Models.swift` | Core data types: `CalendarModel`, `CalendarEvent`, `EventOccurrence`, `CalendarViewMode`, `RefreshInterval` |
 | `MacCalendarApp/Models/RecurrenceRule.swift` | RFC 5545 `RRULE` representation, frequency, weekday ordinals, `COUNT`/`UNTIL` |
-| `MacCalendarApp/Models/AppPreferences.swift` | `@Observable` user preferences (layout density, day number size, hour line interval, appearance `System`/`Light`/`Dark`, persisted via `UserDefaults`) |
+| `MacCalendarApp/Models/AppPreferences.swift` | `@Observable` user preferences (layout density, hour line interval, appearance `System`/`Light`/`Dark`, persisted via `UserDefaults`) |
 | `MacCalendarApp/Services/CalendarStore.swift` | `@Observable` `@MainActor` source of truth managing calendars, events, filtering, search, imports, and persistence |
 | `MacCalendarApp/Services/PersistenceManager.swift` | Atomic JSON read/write to `Application Support/MacCalendarApp/calendar-store.json` |
 | `MacCalendarApp/Services/ICalParser.swift` | Pure-Swift RFC 5545 `.ics` lexer & parser with UTF-8, timezone, `DURATION`, `RRULE`, and `EXDATE` support |
 | `MacCalendarApp/Services/RecurrenceExpander.swift` | Expands recurring events into concrete `EventOccurrence` instances within a requested date window |
-| `MacCalendarApp/Services/SubscriptionService.swift` | Async `URLSession` remote `.ics` / `webcal://` fetcher and periodic refresh scheduler |
+| `MacCalendarApp/Services/SubscriptionService.swift` | Remote `.ics` / `webcal://` request building, URL normalization, parsing and errors |
+| `MacCalendarApp/Services/FeedLoader.swift` | `URLSession` loader: per-subscription proxy, authentication, certificate trust and redirect rules |
+| `MacCalendarApp/Services/CredentialStore.swift` | Keychain storage of subscription secrets |
+| `MacCalendarApp/Services/AppLog.swift` | In-app rotating log with URL redaction |
+| `MacCalendarApp/Models/SubscriptionConnection.swift` | Non-secret per-subscription connection settings |
+| `MacCalendarApp/Views/Logs/LogsView.swift` | Log viewer window (`⌥⌘L`) |
 | `MacCalendarApp/Services/BilingualDateFormatter.swift` | Single source of truth for EN/PL month names and ISO-8601 Monday-first calendar math |
 | `MacCalendarApp/Views/Main/ContentView.swift` | `NavigationSplitView`, native toolbar, search field, `.ics` drag-and-drop |
 | `MacCalendarApp/Views/Sidebar/SidebarView.swift` | Mini-month container plus Local & Subscribed calendar toggles, context menus, and refresh badges |
@@ -82,12 +91,13 @@ MacCalendarApp exists to let its user quickly **see** what is going on and **dis
 | `MacCalendarApp/Views/Calendar/WeekView.swift` | 7-day Monday-first timeline, all-day header strip, and overlap-packed event blocks |
 | `MacCalendarApp/Views/Calendar/DayView.swift` | Single-day hourly timeline with current-time red indicator and overlap-packed event blocks |
 | `MacCalendarApp/Views/Calendar/YearView.swift` | 12-month bilingual year overview with layout-scaled density |
+| `MacCalendarApp/Views/Calendar/DayStrip.swift` | Day/week scroll numbering, the snapping lazy scroll view shared by Month, Week and Day, and the headers that follow it |
 | `MacCalendarApp/Views/Calendar/TimelineLayoutHelper.swift` | Pure sweep-line / cluster-packing algorithm for overlapping timed events |
 | `MacCalendarApp/Views/Sheets/EventEditSheet.swift` | Create/edit event modal with all-day toggle, calendar selector, and recurrence editor |
 | `MacCalendarApp/Views/Sheets/EventDetailPopover.swift` | Lightweight inspector popover with quick edit/delete and subscription read-only state |
-| `MacCalendarApp/Views/Sheets/CalendarEditSheet.swift` | Create/edit local calendar name and color swatch |
+| `MacCalendarApp/Views/Sheets/CalendarEditSheet.swift` | Create/edit local calendar name and color swatch (read-only mode is on by default) |
 | `MacCalendarApp/Views/Sheets/ICalImportSheet.swift` | Preview parsed `.ics` events, pick or create destination calendar, report added/updated counts |
-| `MacCalendarApp/Views/Sheets/SubscribeCalendarSheet.swift` | Add/edit remote `https://` or `webcal://` calendar feed and refresh cadence |
+| `MacCalendarApp/Views/Sheets/SubscribeCalendarSheet.swift` | Add/edit a subscription: refresh cadence, authentication, proxy, certificate trust, connection test |
 | `MacCalendarApp/Views/MenuBar/MenuBarCalendarView.swift` | Menu Bar popover showing bilingual mini-month and "Open Calendar" trigger |
 | `MacCalendarAppTests/` | Swift Testing (`import Testing`) unit tests covering formatting, parsing, recurrence, layout, and store |
 

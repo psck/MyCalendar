@@ -49,6 +49,8 @@ public nonisolated struct CalendarItem: Identifiable, Hashable, Codable, Sendabl
     public var refreshInterval: CalendarRefreshInterval
     public var lastSyncedAt: Date?
     public var lastSyncError: String?
+    /// `nil` means default connection settings (and keeps older save files readable).
+    public var connection: SubscriptionConnection?
 
     public init(
         id: String = UUID().uuidString,
@@ -58,7 +60,8 @@ public nonisolated struct CalendarItem: Identifiable, Hashable, Codable, Sendabl
         subscriptionURL: String? = nil,
         refreshInterval: CalendarRefreshInterval = .hourly,
         lastSyncedAt: Date? = nil,
-        lastSyncError: String? = nil
+        lastSyncError: String? = nil,
+        connection: SubscriptionConnection? = nil
     ) {
         self.id = id
         self.name = name
@@ -68,6 +71,16 @@ public nonisolated struct CalendarItem: Identifiable, Hashable, Codable, Sendabl
         self.refreshInterval = refreshInterval
         self.lastSyncedAt = lastSyncedAt
         self.lastSyncError = lastSyncError
+        self.connection = connection
+    }
+
+    /// Why this subscription's transport is weaker than usual, if it is.
+    public var securityWarning: String? {
+        guard isSubscribed, let connection else { return nil }
+        if subscriptionURL?.lowercased().hasPrefix("http://") == true {
+            return "Insecure http connection"
+        }
+        return connection.trustedCertificateSHA256.isEmpty ? nil : "Uses a manually trusted certificate"
     }
 
     /// Indicates whether this calendar is backed by a remote iCal URL subscription.

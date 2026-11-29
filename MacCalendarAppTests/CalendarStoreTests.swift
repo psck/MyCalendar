@@ -38,6 +38,7 @@ struct CalendarStoreTests {
         let fileURL: URL
         let suiteName: String
         let userDefaults: UserDefaults
+        let credentials = CredentialStore.inMemory()
 
         init() {
             let id = UUID().uuidString
@@ -47,6 +48,8 @@ struct CalendarStoreTests {
             self.fileURL = dir.appendingPathComponent("calendar-store.json", isDirectory: false)
             self.suiteName = "MacCalendarAppTests.\(id)"
             self.userDefaults = UserDefaults(suiteName: suiteName)!
+            // Most tests edit; the read-only default has its own test.
+            userDefaults.set(false, forKey: AppPreferences.readOnlyKey)
         }
 
         private static let testLocalCalendars: [CalendarItem] = [
@@ -62,7 +65,9 @@ struct CalendarStoreTests {
             let store = CalendarStore(
                 persistence: PersistenceManager(fileURL: fileURL),
                 subscriptionService: subscriptionService,
-                userDefaults: userDefaults
+                userDefaults: userDefaults,
+                credentials: credentials,
+                log: AppLog(folder: tempDir.appendingPathComponent("Logs", isDirectory: true))
             )
             if seedTestLocalCalendars && store.localCalendars.isEmpty {
                 for item in Self.testLocalCalendars {
@@ -172,15 +177,6 @@ struct CalendarStoreTests {
         #expect(
             store.commitImport(parsed, targetCalendarId: "work", newCalendarName: nil, newCalendarHexColor: nil) == 0
         )
-        await #expect(throws: CalendarStoreError.self) {
-            try await store.subscribeToCalendar(
-                urlString: "https://example.com/a.ics",
-                name: nil,
-                hexColor: "#0A84FF",
-                refreshInterval: .manual
-            )
-        }
-
         store.presentNewEventSheet()
         store.editingEvent = event
         #expect(!store.isPresentingNewEventSheet)
@@ -194,6 +190,62 @@ struct CalendarStoreTests {
         reloaded.isReadOnly = false
         reloaded.deleteEvent(id: event.id)
         #expect(reloaded.events.isEmpty)
+    }
+
+    @Test("A fresh store is read-only, yet subscriptions can be added, changed and removed with secrets kept out of JSON")
+    func readOnlyByDefaultStillManagesSubscriptions() async throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+        env.userDefaults.removeObject(forKey: AppPreferences.readOnlyKey)
+
+        let service = recordingService(RequestRecorder())
+        let store = env.makeStore(subscriptionService: service, seedTestLocalCalendars: false)
+        #expect(store.isReadOnly)
+
+        try await store.subscribeToCalendar(
+            urlString: "https://alice:s3cret@mock.local/a.ics",
+            name: "Feed", hexColor: "#0A84FF", refreshInterval: .manual, calendarId: "feed"
+        )
+        let item = try #require(store.calendarItem(for: "feed"))
+        #expect(item.subscriptionURL == "https://mock.local/a.ics")
+        #expect(item.connection?.auth == .password)
+        #expect(item.connection?.username == "alice")
+        #expect(env.credentials.secrets(for: "feed").auth == "s3cret")
+        #expect(try !String(contentsOf: env.fileURL, encoding: .utf8).contains("s3cret"))
+
+        var connection = try #require(item.connection)
+        connection.auth = .bearer
+        try store.updateSubscription(
+            calendarId: "feed", urlString: "https://mock.local/b.ics", name: "Renamed", hexColor: "#0A84FF",
+            refreshInterval: .daily, connection: connection, secrets: SubscriptionSecrets(auth: "tok")
+        )
+        #expect(store.calendarItem(for: "feed")?.name == "Renamed")
+        #expect(store.events.isEmpty)
+        #expect(env.credentials.secrets(for: "feed").auth == "tok")
+
+        store.pendingDeletion = .calendar(try #require(store.calendarItem(for: "feed")))
+        #expect(store.pendingDeletion != nil)
+        store.delete(try #require(store.pendingDeletion))
+        #expect(store.calendarItem(for: "feed") == nil)
+        #expect(env.credentials.secrets(for: "feed") == SubscriptionSecrets())
+
+        env.userDefaults.set(false, forKey: AppPreferences.readOnlyKey)
+        #expect(!env.makeStore(seedTestLocalCalendars: false).isReadOnly)
+    }
+
+    @Test("A password stored inside an old feed URL moves to the keychain on launch")
+    func storedURLCredentialsAreMoved() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        try PersistenceManager(fileURL: env.fileURL).save(CalendarStoreSnapshot(
+            calendars: [CalendarItem(id: "old", name: "Old", hexColor: "#0A84FF", subscriptionURL: "https://bob:pw@mock.local/a.ics")],
+            events: []
+        ))
+        let store = env.makeStore(seedTestLocalCalendars: false)
+
+        #expect(store.calendarItem(for: "old")?.subscriptionURL == "https://mock.local/a.ics")
+        #expect(env.credentials.secrets(for: "old").auth == "pw")
     }
 
     @Test("Calendar visibility toggles filter returned occurrences")
@@ -383,16 +435,16 @@ struct CalendarStoreTests {
         """
 
         let mockFeed = MockFeedProvider(payload: initialICS)
-        let mockService = SubscriptionService { url in
+        let mockService = SubscriptionService(dataLoader: { request in
             let data = await mockFeed.currentData()
             let response = HTTPURLResponse(
-                url: url,
+                url: request.urlRequest.url!,
                 statusCode: 200,
                 httpVersion: nil,
                 headerFields: ["Content-Type": "text/calendar; charset=utf-8"]
             )!
             return (data, response)
-        }
+        }, log: Self.testLog)
 
         let store = env.makeStore(subscriptionService: mockService)
 
@@ -427,6 +479,10 @@ struct CalendarStoreTests {
         #expect(store.calendarItem(for: subscribedCal.id)?.lastSyncError == nil)
     }
 
+    private static let testLog = AppLog(
+        folder: FileManager.default.temporaryDirectory.appendingPathComponent("MacCalendarAppTests-Logs", isDirectory: true)
+    )
+
     private static let duplicateUIDFeed = [
         "BEGIN:VCALENDAR",
         "BEGIN:VEVENT", "UID:dup", "DTSTART:20261201T100000Z", "SUMMARY:Old", "END:VEVENT",
@@ -436,11 +492,12 @@ struct CalendarStoreTests {
 
     private func recordingService(_ recorder: RequestRecorder, statusCode: Int = 200) -> SubscriptionService {
         let payload = Data(Self.duplicateUIDFeed.utf8)
-        return SubscriptionService { url in
+        return SubscriptionService(dataLoader: { request in
+            let url = request.urlRequest.url!
             await recorder.record(url, onMainThread: pthread_main_np() != 0)
             let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
             return (payload, response)
-        }
+        }, log: Self.testLog)
     }
 
     @Test("A stored http feed is fetched over https, off the main thread, with stable deduplicated events")
@@ -575,30 +632,27 @@ struct CalendarStoreTests {
         #expect(store.searchResults.map(\.title) == ["Sync today", "Sync later", "Sync recent", "Sync old"])
     }
 
-    @Test("Layout, day number size, and hour line interval are validated and persisted")
+    @Test("Layout and hour line interval are persisted and day number size follows the layout")
     func layoutPreferences() {
         let env = IsolatedEnvironment()
         defer { env.cleanup() }
 
         let store = env.makeStore()
         #expect(store.layoutDensity == .compact)
-        #expect(store.dayFontSize == AppPreferences.defaultDayFontSize)
+        #expect(store.dayFontSize == AppPreferences.defaultDayFontSize * LayoutDensity.compact.scale)
         #expect(store.hourLineInterval == 2)
         #expect(!store.showDayAgenda)
 
         store.showDayAgenda = true
-        store.dayFontSize = 99
-        #expect(store.dayFontSize == AppPreferences.dayFontSizeRange.upperBound)
         store.hourLineInterval = 5
         #expect(store.hourLineInterval == 2)
 
         store.layoutDensity = .large
-        store.dayFontSize = 10.5
         store.hourLineInterval = 0
 
         let reloaded = env.makeStore()
         #expect(reloaded.layoutDensity == .large)
-        #expect(reloaded.dayFontSize == 10.5)
+        #expect(reloaded.dayFontSize == AppPreferences.defaultDayFontSize * LayoutDensity.large.scale)
         #expect(reloaded.hourLineInterval == 0)
         #expect(reloaded.showDayAgenda)
 
@@ -690,7 +744,7 @@ struct CalendarStoreTests {
 
         let store = env.makeStore(seedTestLocalCalendars: false)
         #expect(store.localCalendars.isEmpty)
-        #expect(store.embeddedCalendars.count == 3)
+        #expect(store.embeddedCalendars.count == 4)
         #expect(store.events.isEmpty)
     }
 
@@ -733,7 +787,7 @@ struct CalendarStoreTests {
         let store = env.makeStore(seedTestLocalCalendars: false)
         #expect(store.localCalendars.isEmpty)
         #expect(store.events.isEmpty)
-        #expect(store.embeddedCalendars.count == 3)
+        #expect(store.embeddedCalendars.count == 4)
         #expect(store.calendarItem(for: EmbeddedHolidaysProvider.polandCalendarId)?.isVisible == true)
         #expect(store.calendarItem(for: EmbeddedHolidaysProvider.ukCalendarId)?.isVisible == false)
 

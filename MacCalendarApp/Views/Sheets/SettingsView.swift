@@ -1,12 +1,39 @@
+import AppKit
 import SwiftUI
 
 /// Native macOS Settings window allowing the user to configure their location/country
-/// (for whole-day public holiday highlighting), appearance, layout, day number size, and hour lines.
+/// (for whole-day public holiday highlighting), appearance, layout, hour lines, and the log folder.
 public struct SettingsView: View {
     @Bindable private var store: CalendarStore
 
+    @Environment(\.openWindow) private var openWindow
+    @State private var logFolderPath = ""
+    @State private var logFolderError: String?
+
     public init(store: CalendarStore) {
         self._store = Bindable(store)
+    }
+
+    private func chooseLogFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Use Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setLogFolder(url)
+    }
+
+    private func setLogFolder(_ url: URL?) {
+        Task {
+            await AppLog.shared.chooseFolder(url)
+            await refreshLogFolder()
+        }
+    }
+
+    private func refreshLogFolder() async {
+        logFolderPath = await AppLog.shared.folder.path
+        logFolderError = await AppLog.shared.folderError
     }
 
     public var body: some View {
@@ -34,7 +61,7 @@ public struct SettingsView: View {
                 Text("Editing")
             } footer: {
                 Text(
-                    "Prevents creating, editing, deleting, and importing events and invites, and changing calendars. Subscribed calendars still refresh."
+                    "On by default. Prevents creating, editing, deleting, and importing events and invites, and changing local calendars. Subscriptions can always be added, changed, and refreshed."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -61,13 +88,6 @@ public struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Stepper(
-                    "Day number size: \(store.dayFontSize.formatted()) pt",
-                    value: $store.dayFontSize,
-                    in: AppPreferences.dayFontSizeRange,
-                    step: 0.5
-                )
-
                 Toggle("Show Day Agenda panel", isOn: $store.showDayAgenda)
 
                 Picker("Emphasize hour lines", selection: $store.hourLineInterval) {
@@ -77,8 +97,33 @@ public struct SettingsView: View {
                     }
                 }
             }
+
+            Section {
+                LabeledContent("Folder") {
+                    Text(logFolderPath)
+                        .font(.caption)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Button("Choose Log Folder…") { chooseLogFolder() }
+                    Button("Use Default") { setLogFolder(nil) }
+                    Spacer()
+                    Button("Show Logs") { openWindow(id: AppWindowID.logs) }
+                }
+            } header: {
+                Text("Logs")
+            } footer: {
+                if let logFolderError {
+                    Text(logFolderError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 440, height: 520)
+        .frame(width: 440, height: 700)
+        .task { await refreshLogFolder() }
     }
 }

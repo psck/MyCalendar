@@ -77,7 +77,6 @@ public struct SidebarView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Add Calendar")
-                .disabled(store.isReadOnly)
                 .accessibilityLabel("Add Calendar")
             }
             .padding(.horizontal, 6)
@@ -105,12 +104,14 @@ public struct SidebarView: View {
         } label: {
             Label("New Local Calendar…", systemImage: "calendar.badge.plus")
         }
+        .disabled(store.isReadOnly)
 
         Button {
             store.isPresentingFileImporter = true
         } label: {
             Label("Import iCal File (.ics)…", systemImage: "square.and.arrow.down")
         }
+        .disabled(store.isReadOnly)
 
         Button {
             store.isPresentingSubscribeSheet = true
@@ -272,7 +273,6 @@ public struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help("Subscribe to Calendar URL")
                 .accessibilityLabel("Subscribe to Calendar URL")
-                .disabled(store.isReadOnly)
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 2)
@@ -311,6 +311,14 @@ public struct SidebarView: View {
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
+
+                    if let warning = item.securityWarning {
+                        Image(systemName: "lock.open")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .help(warning)
+                            .accessibilityLabel(warning)
+                    }
                 }
 
                 subscribedSubtitle(for: item, isSyncing: isSyncing)
@@ -365,7 +373,6 @@ public struct SidebarView: View {
             Button("Edit Subscription…") {
                 store.editingCalendar = item
             }
-            .disabled(store.isReadOnly)
 
             Button(item.isVisible ? "Hide Calendar" : "Show Calendar") {
                 store.toggleCalendarVisibility(id: item.id)
@@ -376,7 +383,6 @@ public struct SidebarView: View {
             Button("Unsubscribe…", role: .destructive) {
                 store.pendingDeletion = .calendar(item)
             }
-            .disabled(store.isReadOnly)
         }
     }
 
@@ -452,7 +458,6 @@ public struct SidebarView: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .disabled(store.isReadOnly)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)

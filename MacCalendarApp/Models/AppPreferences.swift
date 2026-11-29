@@ -3,24 +3,18 @@ import Foundation
 /// Shared preference bounds and `UserDefaults` key constants for MacCalendarApp.
 public nonisolated enum AppPreferences {
     public static let layoutDensityKey = "MacCalendarApp.layoutDensity"
-    public static let dayFontSizeKey = "MacCalendarApp.dayFontSize"
     public static let hourLineIntervalKey = "MacCalendarApp.hourLineInterval"
     public static let appearanceKey = "MacCalendarApp.appearance"
     public static let viewModeKey = "MacCalendarApp.viewMode"
     public static let userCountryKey = "MacCalendarApp.userCountry"
     public static let readOnlyKey = "MacCalendarApp.readOnly"
     public static let showDayAgendaKey = "MacCalendarApp.showDayAgenda"
+    public static let logFolderBookmarkKey = "MacCalendarApp.logFolderBookmark"
 
-    public static let dayFontSizeRange: ClosedRange<Double> = 9.0...20.0
     public static let defaultDayFontSize: Double = 12.5
     /// Hours between emphasized timeline lines; `0` turns emphasis off.
     public static let hourLineIntervals = [0, 1, 2, 3, 4, 6]
     public static let defaultHourLineInterval = 2
-
-    public static func clampedDayFontSize(_ value: Double) -> Double {
-        guard value.isFinite else { return defaultDayFontSize }
-        return min(max(value, dayFontSizeRange.lowerBound), dayFontSizeRange.upperBound)
-    }
 
     public static func validHourLineInterval(_ value: Int) -> Int {
         hourLineIntervals.contains(value) ? value : defaultHourLineInterval
@@ -57,6 +51,7 @@ public nonisolated enum UserCountry: String, CaseIterable, Identifiable, Codable
     case poland = "PL"
     case unitedKingdom = "GB"
     case india = "IN"
+    case china = "CN"
 
     public var id: String { rawValue }
 
@@ -66,6 +61,7 @@ public nonisolated enum UserCountry: String, CaseIterable, Identifiable, Codable
         case .poland: return "Poland"
         case .unitedKingdom: return "United Kingdom"
         case .india: return "India"
+        case .china: return "China"
         }
     }
 
@@ -75,6 +71,7 @@ public nonisolated enum UserCountry: String, CaseIterable, Identifiable, Codable
         case .poland: return "🇵🇱"
         case .unitedKingdom: return "🇬🇧"
         case .india: return "🇮🇳"
+        case .china: return "🇨🇳"
         }
     }
 
@@ -85,10 +82,11 @@ public nonisolated enum UserCountry: String, CaseIterable, Identifiable, Codable
         case .poland: return EmbeddedHolidaysProvider.polandCalendarId
         case .unitedKingdom: return EmbeddedHolidaysProvider.ukCalendarId
         case .india: return EmbeddedHolidaysProvider.indiaCalendarId
+        case .china: return EmbeddedHolidaysProvider.chinaCalendarId
         }
     }
 
-    /// Resolves a `UserCountry` from an ISO 3166-1 alpha-2 region code (e.g., `"PL"`, `"GB"`, `"IN"`).
+    /// Resolves a `UserCountry` from an ISO 3166-1 alpha-2 region code (e.g., `"PL"`, `"GB"`, `"IN"`, `"CN"`).
     public static func fromRegionCode(_ code: String?) -> UserCountry {
         guard let normalized = code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else {
             return .none

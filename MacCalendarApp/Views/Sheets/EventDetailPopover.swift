@@ -244,13 +244,14 @@ public struct EventDetailPopover: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             } else {
-                Label(
-                    isEmbeddedHoliday ? "Read-only built-in holiday"
-                        : isSubscribedReadOnly ? "Read-only subscribed event" : "Read-only mode is on",
-                    systemImage: "info.circle"
-                )
+                if occurrence.isReadOnly {
+                    Label(
+                        isEmbeddedHoliday ? "Read-only built-in holiday" : "Read-only subscribed event",
+                        systemImage: "info.circle"
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
 
                 Spacer()
 
