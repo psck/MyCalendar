@@ -211,7 +211,7 @@ public struct EventDetailPopover: View {
 
     private var footerSection: some View {
         HStack {
-            if !occurrence.isReadOnly {
+            if !occurrence.isReadOnly && !store.isReadOnly {
                 Button(role: .destructive) {
                     store.deleteEvent(id: occurrence.event.id)
                     closePopover()
@@ -234,7 +234,8 @@ public struct EventDetailPopover: View {
                 .controlSize(.small)
             } else {
                 Label(
-                    isEmbeddedHoliday ? "Read-only built-in holiday" : "Read-only subscribed event",
+                    isEmbeddedHoliday ? "Read-only built-in holiday"
+                        : isSubscribedReadOnly ? "Read-only subscribed event" : "Read-only mode is on",
                     systemImage: "info.circle"
                 )
                     .font(.caption)

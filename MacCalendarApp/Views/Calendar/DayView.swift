@@ -598,6 +598,7 @@ public struct DayView: View {
                     .foregroundStyle(Color.accentColor)
             }
             .buttonStyle(.plain)
+            .disabled(store.isReadOnly)
             .padding(12)
         }
         .background(Color(NSColor.controlBackgroundColor).opacity(0.4))

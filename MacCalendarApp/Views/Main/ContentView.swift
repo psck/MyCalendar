@@ -32,7 +32,7 @@ public struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
                 .simultaneousGesture(pinchToZoomGesture)
-                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                .onDrop(of: store.isReadOnly ? [] : [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleDroppedProviders(providers)
                 }
                 .overlay {
@@ -218,6 +218,7 @@ public struct ContentView: View {
             }
             .buttonStyle(.plain)
             .help("New Event (⌘N)")
+            .disabled(store.isReadOnly)
         }
     }
 

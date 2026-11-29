@@ -11,6 +11,7 @@ public nonisolated enum AppPreferences {
     public static let appearanceKey = "MacCalendarApp.appearance"
     public static let viewModeKey = "MacCalendarApp.viewMode"
     public static let userCountryKey = "MacCalendarApp.userCountry"
+    public static let readOnlyKey = "MacCalendarApp.readOnly"
 
     /// Clamps a requested zoom scale within `[minZoom, maxZoom]`.
     public static func clampedZoom(_ value: Double) -> Double {

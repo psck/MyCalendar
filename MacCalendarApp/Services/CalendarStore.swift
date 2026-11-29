@@ -2,6 +2,14 @@ import Foundation
 import Observation
 import SwiftUI
 
+public nonisolated enum CalendarStoreError: LocalizedError {
+    case readOnly
+
+    public var errorDescription: String? {
+        "Read-only mode is on. Turn it off in Settings to make changes."
+    }
+}
+
 /// Central `@Observable` application store managing calendars, events, view navigation,
 /// preferences, local persistence, `.ics` imports, and remote iCal subscriptions.
 @Observable
@@ -48,6 +56,22 @@ public final class CalendarStore {
         }
     }
 
+    /// Blocks user changes to events, invites (`.ics` imports) and calendars.
+    /// Visibility toggles and refreshing existing subscriptions stay available.
+    public var isReadOnly: Bool {
+        didSet {
+            userDefaults.set(isReadOnly, forKey: AppPreferences.readOnlyKey)
+            guard isReadOnly else { return }
+            isPresentingNewEventSheet = false
+            editingEvent = nil
+            isPresentingNewCalendarSheet = false
+            editingCalendar = nil
+            isPresentingSubscribeSheet = false
+            isPresentingFileImporter = false
+            pendingImport = nil
+        }
+    }
+
     // MARK: - Sync & Error State
 
     public var syncingCalendarIds: Set<String> = []
@@ -55,9 +79,17 @@ public final class CalendarStore {
 
     // MARK: - UI Presentation State
 
-    public var isPresentingNewEventSheet: Bool = false
+    public var isPresentingNewEventSheet: Bool = false {
+        didSet {
+            if isReadOnly && isPresentingNewEventSheet { isPresentingNewEventSheet = false }
+        }
+    }
     public var newEventInitialDate: Date = Date()
-    public var editingEvent: CalendarEvent?
+    public var editingEvent: CalendarEvent? {
+        didSet {
+            if isReadOnly && editingEvent != nil { editingEvent = nil }
+        }
+    }
     public var inspectingOccurrence: EventOccurrence?
     public var isPresentingNewCalendarSheet: Bool = false
     public var editingCalendar: CalendarItem?
@@ -123,6 +155,8 @@ public final class CalendarStore {
         } else {
             self.userCountry = UserCountry.fromCurrentLocale()
         }
+
+        self.isReadOnly = userDefaults.bool(forKey: AppPreferences.readOnlyKey)
 
         loadInitialState()
     }
@@ -305,11 +339,13 @@ public final class CalendarStore {
     // MARK: - Event CRUD API
 
     public func addEvent(_ event: CalendarEvent) {
+        guard !isReadOnly else { return }
         events.append(event)
         persist()
     }
 
     public func updateEvent(_ event: CalendarEvent) {
+        guard !isReadOnly else { return }
         guard let index = events.firstIndex(where: { $0.id == event.id }) else {
             addEvent(event)
             return
@@ -319,6 +355,7 @@ public final class CalendarStore {
     }
 
     public func deleteEvent(id: String) {
+        guard !isReadOnly else { return }
         events.removeAll { $0.id == id }
         if inspectingOccurrence?.event.id == id {
             inspectingOccurrence = nil
@@ -332,11 +369,13 @@ public final class CalendarStore {
     // MARK: - Calendar CRUD API
 
     public func addCalendar(_ calendarItem: CalendarItem) {
+        guard !isReadOnly else { return }
         calendars.append(calendarItem)
         persist()
     }
 
     public func updateCalendar(_ calendarItem: CalendarItem) {
+        guard !isReadOnly else { return }
         guard let index = calendars.firstIndex(where: { $0.id == calendarItem.id }) else {
             addCalendar(calendarItem)
             return
@@ -346,7 +385,7 @@ public final class CalendarStore {
     }
 
     public func deleteCalendar(id: String) {
-        guard !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
+        guard !isReadOnly, !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
         calendars.removeAll { $0.id == id }
         events.removeAll { $0.calendarId == id }
         if editingCalendar?.id == id {
@@ -386,6 +425,7 @@ public final class CalendarStore {
         newCalendarName: String?,
         newCalendarHexColor: String?
     ) -> Int {
+        guard !isReadOnly else { return 0 }
         let destinationId: String
 
         if let trimmedName = newCalendarName?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -434,6 +474,7 @@ public final class CalendarStore {
         hexColor: String,
         refreshInterval: CalendarRefreshInterval
     ) async throws {
+        guard !isReadOnly else { throw CalendarStoreError.readOnly }
         let normalizedURL = try SubscriptionService.normalizedURL(from: urlString)
         let newCalendarId = UUID().uuidString
 
@@ -444,6 +485,9 @@ public final class CalendarStore {
             from: normalizedURL.absoluteString,
             calendarId: newCalendarId
         )
+
+        // Re-check: read-only may have been switched on while awaiting the network.
+        guard !isReadOnly else { throw CalendarStoreError.readOnly }
 
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName: String

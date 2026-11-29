@@ -121,6 +121,71 @@ struct CalendarStoreTests {
         #expect(afterDeleteStore.events.isEmpty)
     }
 
+    @Test("Read-only mode blocks event, invite and calendar changes and persists")
+    func readOnlyModeBlocksModifications() async throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        let event = CalendarEvent(
+            id: "evt-ro",
+            uid: "uid-ro",
+            title: "Original",
+            startDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 10),
+            endDate: makeLocalDate(year: 2026, month: 11, day: 19, hour: 11),
+            calendarId: "work"
+        )
+        store.addEvent(event)
+        let calendarsBefore = store.calendars
+
+        store.editingEvent = event
+        store.isReadOnly = true
+        #expect(store.editingEvent == nil)
+
+        var changed = event
+        changed.title = "Changed"
+        store.updateEvent(changed)
+        store.addEvent(
+            CalendarEvent(title: "New", startDate: event.startDate, endDate: event.endDate, calendarId: "work")
+        )
+        store.deleteEvent(id: event.id)
+        store.addCalendar(CalendarItem(id: "new", name: "New", hexColor: "#0A84FF"))
+        store.updateCalendar(CalendarItem(id: "work", name: "Renamed", hexColor: "#0A84FF"))
+        store.deleteCalendar(id: "work")
+
+        let invite = [
+            "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:invite", "DTSTART:20261120T100000Z",
+            "SUMMARY:Invite", "END:VEVENT", "END:VCALENDAR"
+        ].joined(separator: "\r\n")
+        let parsed = try ICalParser().parse(data: Data(invite.utf8), defaultCalendarId: "work", isReadOnly: false)
+        #expect(parsed.events.count == 1)
+        #expect(
+            store.commitImport(parsed, targetCalendarId: "work", newCalendarName: nil, newCalendarHexColor: nil) == 0
+        )
+        await #expect(throws: CalendarStoreError.self) {
+            try await store.subscribeToCalendar(
+                urlString: "https://example.com/a.ics",
+                name: nil,
+                hexColor: "#0A84FF",
+                refreshInterval: .manual
+            )
+        }
+
+        store.presentNewEventSheet()
+        store.editingEvent = event
+        #expect(!store.isPresentingNewEventSheet)
+        #expect(store.editingEvent == nil)
+
+        let reloaded = env.makeStore()
+        #expect(reloaded.isReadOnly)
+        #expect(reloaded.events.map(\.title) == ["Original"])
+        #expect(reloaded.calendars.map(\.name) == calendarsBefore.map(\.name))
+
+        reloaded.isReadOnly = false
+        reloaded.deleteEvent(id: event.id)
+        #expect(reloaded.events.isEmpty)
+    }
+
     @Test("Calendar visibility toggles filter returned occurrences")
     func calendarVisibilityFiltering() {
         let env = IsolatedEnvironment()

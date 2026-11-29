@@ -30,6 +30,7 @@ struct MyApp: App {
                     store.presentNewEventSheet(initialDate: store.selectedDate)
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(store.isReadOnly)
 
                 Button("New Calendar") {
                     appDelegate.showMainWindow()
@@ -37,6 +38,7 @@ struct MyApp: App {
                     store.isPresentingNewCalendarSheet = true
                 }
                 .keyboardShortcut("n", modifiers: [.option, .command])
+                .disabled(store.isReadOnly)
 
                 Divider()
 
@@ -45,12 +47,14 @@ struct MyApp: App {
                     store.isPresentingFileImporter = true
                 }
                 .keyboardShortcut("i", modifiers: .command)
+                .disabled(store.isReadOnly)
 
                 Button("Subscribe to iCal URL…") {
                     appDelegate.showMainWindow()
                     store.isPresentingSubscribeSheet = true
                 }
                 .keyboardShortcut("s", modifiers: [.option, .command])
+                .disabled(store.isReadOnly)
 
                 Button("Refresh All Subscriptions") {
                     Task {

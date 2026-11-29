@@ -25,6 +25,8 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
 - **Dynamic Dock Icon & Single-Window Lifecycle**
   - Live calendar Dock icon (`DockIconManager`) displaying the current month and day, automatically refreshing at midnight and upon waking from sleep.
   - Single-instance primary window (`Window("MacCalendar", id: "main-calendar")`) backed by `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon always restores, reveals, and focuses the main calendar window.
+- **Read-Only Mode**
+  - Optional **Settings > Editing > Read-Only Mode** toggle that blocks creating, editing, deleting, and importing events and invites, and changing calendars. Show/hide and subscription refresh remain available.
 - **Dark Mode & Light Mode**
   - Semantic macOS colors that adapt automatically to Light and Dark appearances, plus an in-app **System** / **Light** / **Dark** appearance switcher.
 - **Zero System Privileges & Strict Privacy**

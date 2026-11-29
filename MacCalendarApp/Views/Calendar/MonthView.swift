@@ -443,6 +443,7 @@ public struct MonthView: View {
                     }
                     .buttonStyle(.plain)
                     .help("New Event")
+                    .disabled(store.isReadOnly)
                 }
 
                 Divider()

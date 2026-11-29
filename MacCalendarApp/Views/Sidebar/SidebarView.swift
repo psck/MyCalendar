@@ -85,6 +85,7 @@ public struct SidebarView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Add Calendar")
+                .disabled(store.isReadOnly)
                 .accessibilityLabel("Add Calendar")
             }
             .padding(.horizontal, 6)
@@ -140,7 +141,7 @@ public struct SidebarView: View {
 
             Spacer(minLength: 4)
 
-            if isHovered {
+            if isHovered && !store.isReadOnly {
                 Button {
                     store.editingCalendar = item
                 } label: {
@@ -168,6 +169,7 @@ public struct SidebarView: View {
             Button("Edit Calendar…") {
                 store.editingCalendar = item
             }
+            .disabled(store.isReadOnly)
 
             Button(item.isVisible ? "Hide Calendar" : "Show Calendar") {
                 store.toggleCalendarVisibility(id: item.id)
@@ -177,6 +179,7 @@ public struct SidebarView: View {
             Button("Delete Calendar", role: .destructive) {
                 store.deleteCalendar(id: item.id)
             }
+            .disabled(store.isReadOnly)
         }
     }
 
@@ -277,6 +280,7 @@ public struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help("Subscribe to Calendar URL")
                 .accessibilityLabel("Subscribe to Calendar URL")
+                .disabled(store.isReadOnly)
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 2)
@@ -369,6 +373,7 @@ public struct SidebarView: View {
             Button("Edit Subscription…") {
                 store.editingCalendar = item
             }
+            .disabled(store.isReadOnly)
 
             Button(item.isVisible ? "Hide Calendar" : "Show Calendar") {
                 store.toggleCalendarVisibility(id: item.id)
@@ -379,6 +384,7 @@ public struct SidebarView: View {
             Button("Unsubscribe", role: .destructive) {
                 store.deleteCalendar(id: item.id)
             }
+            .disabled(store.isReadOnly)
         }
     }
 
@@ -454,6 +460,7 @@ public struct SidebarView: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .disabled(store.isReadOnly)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
