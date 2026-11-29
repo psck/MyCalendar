@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Native macOS Calendar Week view with 7 Monday–Sunday columns, bilingual week title,
-/// sticky All-Day strip, zoom-scaled 24-hour timeline, current-time indicator, and side-by-side overlap layout.
+/// sticky All-Day strip, layout-scaled 24-hour timeline, current-time indicator, and side-by-side overlap layout.
 public struct WeekView: View {
     private let store: CalendarStore
 
@@ -19,7 +19,7 @@ public struct WeekView: View {
     public var body: some View {
         let cal = store.calendar
         let weekDays = BilingualDateFormatter.weekDates(containing: store.displayedDate, calendar: cal)
-        let zoom = store.zoomLevel
+        let zoom = store.layoutDensity.scale
         let hourHeight = max(32.0, 56.0 * zoom)
         let dayData = computeWeekData(for: weekDays, calendar: cal)
         let hasAnyAllDay = weekDays.contains { !(dayData.allDay[$0] ?? []).isEmpty }
@@ -96,7 +96,7 @@ public struct WeekView: View {
     ) -> some View {
         HStack(spacing: 0) {
             Color.clear
-                .frame(width: gutterWidth)
+                .frame(width: gutterWidth, height: 1)
 
             ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
                 let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
@@ -107,6 +107,8 @@ public struct WeekView: View {
                 let holidayTitle = holidays.map(\.title).joined(separator: " • ")
                 let dayNum = calendar.component(.day, from: day)
                 let weekdayAbbr = BilingualDateFormatter.weekdayAbbreviation(for: day, calendar: calendar)
+
+                let badgeSize = store.dayFontSize * 1.85
 
                 VStack(spacing: 4) {
                     Text(weekdayAbbr)
@@ -124,18 +126,18 @@ public struct WeekView: View {
                         if isToday {
                             Circle()
                                 .fill(Color.red)
-                                .frame(width: 26, height: 26)
+                                .frame(width: badgeSize, height: badgeSize)
                         } else if isSelected {
                             Circle()
                                 .fill(Color.accentColor.opacity(0.18))
-                                .frame(width: 26, height: 26)
+                                .frame(width: badgeSize, height: badgeSize)
                             Circle()
                                 .strokeBorder(Color.accentColor, lineWidth: 1.25)
-                                .frame(width: 26, height: 26)
+                                .frame(width: badgeSize, height: badgeSize)
                         }
 
                         Text("\(dayNum)")
-                            .font(.system(size: 13.5, weight: (isToday || isSelected || isLocalHoliday) ? .bold : .medium))
+                            .font(.system(size: store.dayFontSize, weight: (isToday || isSelected || isLocalHoliday) ? .bold : .medium))
                             .foregroundStyle(
                                 isToday
                                     ? .white
@@ -144,6 +146,8 @@ public struct WeekView: View {
                                         : (isLocalHoliday ? store.localHolidayHighlightColor : .primary))
                             )
                     }
+                    // Fixed height keeps the numbers level whether or not a day has a circle.
+                    .frame(height: badgeSize)
 
                     if isLocalHoliday {
                         Text(holidayTitle)
@@ -154,8 +158,9 @@ public struct WeekView: View {
                             .padding(.horizontal, 4)
                     }
                 }
-                .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
+                // Every column's tint fills the full header height.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(
                     isLocalHoliday
                         ? localHolidayColumnTint
@@ -173,6 +178,8 @@ public struct WeekView: View {
                 }
             }
         }
+        // Without this the header shares the window height with the timeline.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Sticky All-Day Strip
@@ -321,9 +328,10 @@ public struct WeekView: View {
                         }
 
                         ForEach(1..<24, id: \.self) { hour in
+                            let isMajor = AppPreferences.isEmphasizedHour(hour, interval: store.hourLineInterval)
                             Text(BilingualDateFormatter.hourLabel(for: hour))
-                                .font(.system(size: max(9.5, min(12.5, 10.5 * zoom)), weight: .medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: max(9.5, min(12.5, 10.5 * zoom)), weight: isMajor ? .bold : .medium).monospacedDigit())
+                                .foregroundStyle(isMajor ? .primary : .secondary)
                                 .padding(.trailing, 8)
                                 .offset(y: CGFloat(hour) * hourHeight - 7)
                         }
@@ -403,10 +411,12 @@ public struct WeekView: View {
             // 24 Interactive Hour Slots
             VStack(spacing: 0) {
                 ForEach(0..<24, id: \.self) { hour in
+                    let isMajor = AppPreferences.isEmphasizedHour(hour, interval: store.hourLineInterval)
+
                     ZStack(alignment: .top) {
                         Rectangle()
-                            .fill(Color(NSColor.separatorColor).opacity(0.55))
-                            .frame(height: 0.5)
+                            .fill(isMajor ? Color.primary.opacity(0.28) : Color(NSColor.separatorColor).opacity(0.55))
+                            .frame(height: isMajor ? 1 : 0.5)
 
                         Rectangle()
                             .fill(Color(NSColor.separatorColor).opacity(0.22))

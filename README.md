@@ -1,6 +1,6 @@
 # MacCalendarApp
 
-A native macOS Calendar application built with **SwiftUI**, the **Observation** framework (`@Observable`), and **Swift Concurrency** (`async`/`await`, zero Combine). Designed with full English / Polish bilingual month headers, pure-Swift RFC 5545 iCalendar (`.ics`) import & remote feed subscriptions, local in-app zoom, a live calendar Dock icon, and zero system privilege prompts.
+A native macOS Calendar application built with **SwiftUI**, the **Observation** framework (`@Observable`), and **Swift Concurrency** (`async`/`await`, zero Combine). Designed with full English / Polish bilingual month headers, pure-Swift RFC 5545 iCalendar (`.ics`) import & remote feed subscriptions, three view layouts, a live calendar Dock icon, and zero system privilege prompts.
 
 ---
 
@@ -8,7 +8,7 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
 
 - **Native macOS Calendar Layout**
   - Collapsible sidebar with an interactive mini-month navigator and grouped **Local** and **Subscribed** calendar lists.
-  - Native macOS toolbar with view switcher, date navigation, live search, zoom controls, and appearance picker.
+  - Native macOS toolbar with view switcher, date navigation, live search, and appearance picker.
   - Four complete calendar views: **Day**, **Week**, **Month**, and **Year**.
   - Event creation and editing sheet with recurrence rules, plus a quick event inspector popover. Deleting an event or calendar, or unsubscribing, asks for confirmation.
   - Event links are clickable only for `http`, `https`, `mailto`, `tel`, `msteams`, and `zoommtg` addresses; anything else is shown as plain text.
@@ -21,9 +21,10 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
   - Recurring events repeat at the wall-clock time of their own time zone (including custom `VTIMEZONE` definitions); all-day events keep their calendar days.
   - Import local `.ics` files via **File > Import iCal File…** (`⌘I`) or drag-and-drop onto the main window, choosing an existing calendar or creating a new one with automatic `UID` deduplication.
   - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`; `http://` addresses are upgraded to `https://`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
-- **Local In-App View Zoom**
-  - Adjustable zoom level from `60%` to `200%` (default `100%`) via keyboard shortcuts (`⌘+`, `⌘-`, `⌘0`), trackpad pinch (`MagnifyGesture`), or toolbar controls.
-  - Dynamically scales hour row height in Day & Week views, cell height and scrollable overflow in Month view, and month tile density in Year view.
+- **Compact / Normal / Large Layouts**
+  - Choose a layout in **Settings** or the **Calendar** menu (`⌘-`, `⌘0`, `⌘+`). **Compact** is the default (smaller text). Compact and Normal month rows fill the window; Large uses tall rows that scroll.
+  - Settings also sets the day number size (Month and Week views) and which Day/Week hour lines are emphasized (every 2 hours by default, or off).
+  - The Day view agenda panel is off by default; turn it on in Settings (it appears when the window is wide enough).
 - **Dynamic Dock Icon & Single-Window Lifecycle**
   - Live calendar Dock icon (`DockIconManager`) displaying the current month and day. It, the menu bar day number, and the "Today" highlight refresh when the calendar day changes and upon waking from sleep.
   - Single-instance primary window (`Window("MacCalendar", id: "main-calendar")`) backed by `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon always restores, reveals, and focuses the main calendar window.
@@ -78,9 +79,9 @@ Example toolbar header format: `November / Listopad 2026`. Cross-month week rang
 | `⌘T` | Jump to Today |
 | `⌘←` | Previous Period (Day / Week / Month / Year) |
 | `⌘→` | Next Period (Day / Week / Month / Year) |
-| `⌘+` | Zoom In (up to `200%`) |
-| `⌘-` | Zoom Out (down to `60%`) |
-| `⌘0` | Reset Zoom (`100%`) |
+| `⌘-` | Compact Layout |
+| `⌘0` | Normal Layout |
+| `⌘+` | Large Layout |
 
 ---
 
@@ -101,7 +102,7 @@ MacCalendarApp/
 │   ├── Models/
 │   │   ├── Models.swift                   # Calendar, CalendarEvent, EventOccurrence, ViewMode
 │   │   ├── RecurrenceRule.swift           # RFC 5545 RRULE model & parser
-│   │   └── AppPreferences.swift           # Zoom level, appearance mode, UI preferences
+│   │   └── AppPreferences.swift           # Layout, appearance mode, UI preferences
 │   ├── Services/
 │   │   ├── CalendarStore.swift            # @Observable central source of truth & async actions
 │   │   ├── PersistenceManager.swift       # Atomic JSON persistence in Application Support
@@ -116,7 +117,7 @@ MacCalendarApp/
 │       │   ├── SidebarView.swift          # Collapsible sidebar with Local & Subscribed lists
 │       │   └── MiniMonthView.swift        # Compact bilingual Monday-first month navigator
 │       ├── Calendar/
-│       │   ├── MonthView.swift            # Zoomable monthly grid with overflow scrolling
+│       │   ├── MonthView.swift            # Monthly grid with overflow popovers
 │       │   ├── WeekView.swift             # 7-day Monday-first timeline + all-day strip
 │       │   ├── DayView.swift              # Single-day hourly timeline + current-time indicator
 │       │   ├── YearView.swift             # 12-month bilingual overview with dynamic density

@@ -37,9 +37,9 @@ This document defines the architectural rules, invariants, coding conventions, a
    - Preserve `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon reliably shows and focuses the main calendar window even after it has been closed.
    - Keep `DockIconManager` refreshing the live calendar Dock tile at midnight and upon system wake (`NSWorkspace.didWakeNotification`).
 
-6. **Local In-App View Zoom Invariant**
-   - Zoom level is bounded to `0.60...2.00` (`60%`–`200%`), defaulting to `1.00` (`100%`).
-   - All four calendar views (**Day**, **Week**, **Month**, **Year**) must react cleanly to `AppPreferences.zoomScale` without clipping or overlapping text.
+6. **Fixed Layout Invariant**
+   - Exactly three layouts, `LayoutDensity` `compact` (default), `normal`, `large`. No free zoom, and no layout buttons in the main window.
+   - All four calendar views (**Day**, **Week**, **Month**, **Year**) must react cleanly to `CalendarStore.layoutDensity` without clipping or overlapping text.
 
 7. **Dark Mode & Light Mode Support**
    - Use semantic SwiftUI/AppKit colors (`Color.primary`, `Color.secondary`, `.background`, `.separator`, adaptive materials) so both Dark Mode and Light Mode look native.
@@ -56,20 +56,20 @@ This document defines the architectural rules, invariants, coding conventions, a
 | `MacCalendarApp/App/DockIconManager.swift` | Renders dynamic month/day macOS Dock icon and schedules midnight updates |
 | `MacCalendarApp/Models/Models.swift` | Core data types: `CalendarModel`, `CalendarEvent`, `EventOccurrence`, `CalendarViewMode`, `RefreshInterval` |
 | `MacCalendarApp/Models/RecurrenceRule.swift` | RFC 5545 `RRULE` representation, frequency, weekday ordinals, `COUNT`/`UNTIL` |
-| `MacCalendarApp/Models/AppPreferences.swift` | `@Observable` user preferences (zoom scale `60%`–`200%`, appearance `System`/`Light`/`Dark`, persisted via `UserDefaults`) |
+| `MacCalendarApp/Models/AppPreferences.swift` | `@Observable` user preferences (layout density, day number size, hour line interval, appearance `System`/`Light`/`Dark`, persisted via `UserDefaults`) |
 | `MacCalendarApp/Services/CalendarStore.swift` | `@Observable` `@MainActor` source of truth managing calendars, events, filtering, search, imports, and persistence |
 | `MacCalendarApp/Services/PersistenceManager.swift` | Atomic JSON read/write to `Application Support/MacCalendarApp/calendar-store.json` |
 | `MacCalendarApp/Services/ICalParser.swift` | Pure-Swift RFC 5545 `.ics` lexer & parser with UTF-8, timezone, `DURATION`, `RRULE`, and `EXDATE` support |
 | `MacCalendarApp/Services/RecurrenceExpander.swift` | Expands recurring events into concrete `EventOccurrence` instances within a requested date window |
 | `MacCalendarApp/Services/SubscriptionService.swift` | Async `URLSession` remote `.ics` / `webcal://` fetcher and periodic refresh scheduler |
 | `MacCalendarApp/Services/BilingualDateFormatter.swift` | Single source of truth for EN/PL month names and ISO-8601 Monday-first calendar math |
-| `MacCalendarApp/Views/Main/ContentView.swift` | `NavigationSplitView`, native toolbar, search field, zoom/pinch gestures, `.ics` drag-and-drop |
+| `MacCalendarApp/Views/Main/ContentView.swift` | `NavigationSplitView`, native toolbar, search field, `.ics` drag-and-drop |
 | `MacCalendarApp/Views/Sidebar/SidebarView.swift` | Mini-month container plus Local & Subscribed calendar toggles, context menus, and refresh badges |
 | `MacCalendarApp/Views/Sidebar/MiniMonthView.swift` | Compact Monday-first bilingual month grid for quick date jumping |
-| `MacCalendarApp/Views/Calendar/MonthView.swift` | Monthly grid with zoom-scaled cells, event chips, and overflow handling |
+| `MacCalendarApp/Views/Calendar/MonthView.swift` | Monthly grid with layout-scaled cells, event chips, and overflow handling |
 | `MacCalendarApp/Views/Calendar/WeekView.swift` | 7-day Monday-first timeline, all-day header strip, and overlap-packed event blocks |
 | `MacCalendarApp/Views/Calendar/DayView.swift` | Single-day hourly timeline with current-time red indicator and overlap-packed event blocks |
-| `MacCalendarApp/Views/Calendar/YearView.swift` | 12-month bilingual year overview with zoom-scaled density |
+| `MacCalendarApp/Views/Calendar/YearView.swift` | 12-month bilingual year overview with layout-scaled density |
 | `MacCalendarApp/Views/Calendar/TimelineLayoutHelper.swift` | Pure sweep-line / cluster-packing algorithm for overlapping timed events |
 | `MacCalendarApp/Views/Sheets/EventEditSheet.swift` | Create/edit event modal with all-day toggle, calendar selector, and recurrence editor |
 | `MacCalendarApp/Views/Sheets/EventDetailPopover.swift` | Lightweight inspector popover with quick edit/delete and subscription read-only state |

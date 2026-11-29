@@ -2,13 +2,13 @@ import AppKit
 import SwiftUI
 
 /// Native macOS Calendar Day view with bilingual day header, sticky All-Day strip,
-/// zoom-scaled 24-hour timeline, detailed overlap-free event cards, and a collapsible Day Agenda panel.
+/// layout-scaled 24-hour timeline, detailed overlap-free event cards, and an optional
+/// Day Agenda panel (off by default, enabled in Settings).
 public struct DayView: View {
     private let store: CalendarStore
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var activePopoverKey: String?
-    @State private var isAgendaPanelVisible = true
     @State private var didPerformInitialScroll = false
 
     private let gutterWidth: CGFloat = 64.0
@@ -32,12 +32,11 @@ public struct DayView: View {
             on: day,
             calendar: cal
         )
-        let zoom = store.zoomLevel
+        let zoom = store.layoutDensity.scale
         let hourHeight = max(36.0, 64.0 * zoom)
 
         GeometryReader { geometry in
-            let canShowAgenda = geometry.size.width >= 720
-            let showAgenda = canShowAgenda && isAgendaPanelVisible
+            let showAgenda = store.showDayAgenda && geometry.size.width >= 720
 
             HStack(spacing: 0) {
                 // Main Left Timeline Area
@@ -46,7 +45,6 @@ public struct DayView: View {
                         day: day,
                         totalCount: regularOccurrences.count,
                         localHolidays: localHolidays,
-                        canShowAgenda: canShowAgenda,
                         zoom: zoom,
                         calendar: cal
                     )
@@ -105,7 +103,6 @@ public struct DayView: View {
         day: Date,
         totalCount: Int,
         localHolidays: [EventOccurrence],
-        canShowAgenda: Bool,
         zoom: Double,
         calendar: Calendar
     ) -> some View {
@@ -154,23 +151,6 @@ public struct DayView: View {
             }
 
             Spacer(minLength: 8)
-
-            if canShowAgenda {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isAgendaPanelVisible.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(isAgendaPanelVisible ? Color.accentColor : Color.secondary)
-                        .frame(width: 28, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(isAgendaPanelVisible ? "Hide Day Agenda" : "Show Day Agenda")
-                .accessibilityLabel(isAgendaPanelVisible ? "Hide Day Agenda" : "Show Day Agenda")
-            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -293,9 +273,10 @@ public struct DayView: View {
                     }
 
                     ForEach(1..<24, id: \.self) { hour in
+                        let isMajor = AppPreferences.isEmphasizedHour(hour, interval: store.hourLineInterval)
                         Text(BilingualDateFormatter.hourLabel(for: hour))
-                            .font(.system(size: max(10, min(13, 11 * zoom)), weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: max(10, min(13, 11 * zoom)), weight: isMajor ? .bold : .medium).monospacedDigit())
+                            .foregroundStyle(isMajor ? .primary : .secondary)
                             .padding(.trailing, 10)
                             .offset(y: CGFloat(hour) * hourHeight - 7)
                     }
@@ -322,10 +303,12 @@ public struct DayView: View {
                     // Hour & Half-Hour Interactive Slots
                     VStack(spacing: 0) {
                         ForEach(0..<24, id: \.self) { hour in
+                            let isMajor = AppPreferences.isEmphasizedHour(hour, interval: store.hourLineInterval)
+
                             ZStack(alignment: .top) {
                                 Rectangle()
-                                    .fill(Color(NSColor.separatorColor).opacity(0.6))
-                                    .frame(height: 0.5)
+                                    .fill(isMajor ? Color.primary.opacity(0.28) : Color(NSColor.separatorColor).opacity(0.6))
+                                    .frame(height: isMajor ? 1 : 0.5)
 
                                 Rectangle()
                                     .fill(Color(NSColor.separatorColor).opacity(0.24))

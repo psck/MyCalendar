@@ -9,7 +9,7 @@ public struct MiniMonthView: View {
     private let onNavigateMonth: ((Int) -> Void)?
     private let showHeader: Bool
 
-    private let columns = Array(repeating: GridItem(.flexible(minimum: 18), spacing: 2), count: 7)
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 18), spacing: 0), count: 7)
 
     public init(
         store: CalendarStore,
@@ -30,24 +30,23 @@ public struct MiniMonthView: View {
         let gridDates = makeGridDates(calendar: cal)
         let dayFlags = computeDayFlags(for: gridDates, calendar: cal)
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 3) {
             if showHeader {
                 headerView(calendar: cal)
             }
 
             // Monday-first weekday initials (M T W T F S S)
-            LazyVGrid(columns: columns, spacing: 2) {
+            LazyVGrid(columns: columns, spacing: 0) {
                 ForEach(Array(BilingualDateFormatter.weekdayInitialsMondayFirst.enumerated()), id: \.offset) { index, symbol in
                     Text(symbol)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(index >= 5 ? Color.secondary.opacity(0.65) : Color.secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.bottom, 1)
                 }
             }
 
             // 6-week date grid
-            LazyVGrid(columns: columns, spacing: 3) {
+            LazyVGrid(columns: columns, spacing: 0) {
                 ForEach(gridDates, id: \.self) { day in
                     dayCell(
                         for: day,
@@ -231,11 +230,11 @@ private struct MiniDayCell: View {
 
     @State private var isHovered = false
 
-    private let circleSize: CGFloat = 22
+    private let circleSize: CGFloat = 18
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 1.5) {
+            VStack(spacing: 0) {
                 ZStack {
                     if isToday {
                         Circle()
@@ -270,15 +269,14 @@ private struct MiniDayCell: View {
                         ))
                         .foregroundStyle(textColor)
                 }
-                .frame(width: circleSize + 2, height: circleSize + 2)
+                .frame(width: circleSize + 1, height: circleSize + 1)
 
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 3.5, height: 3.5)
+                    .frame(width: 3, height: 3)
                     .opacity(hasEvents ? 1.0 : 0.0)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

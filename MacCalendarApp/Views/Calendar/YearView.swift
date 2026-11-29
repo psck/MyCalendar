@@ -15,7 +15,7 @@ public struct YearView: View {
     public var body: some View {
         let cal = store.calendar
         let year = cal.component(.year, from: store.displayedDate)
-        let zoom = store.zoomLevel
+        let zoom = store.layoutDensity.scale
         let yearData = computeYearData(year: year, calendar: cal)
 
         VStack(spacing: 0) {

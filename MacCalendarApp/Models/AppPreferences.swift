@@ -2,21 +2,52 @@ import Foundation
 
 /// Shared preference bounds and `UserDefaults` key constants for MacCalendarApp.
 public nonisolated enum AppPreferences {
-    public static let minZoom: Double = 0.6
-    public static let maxZoom: Double = 2.0
-    public static let defaultZoom: Double = 1.0
-    public static let zoomStep: Double = 0.15
-
-    public static let zoomLevelKey = "MacCalendarApp.zoomLevel"
+    public static let layoutDensityKey = "MacCalendarApp.layoutDensity"
+    public static let dayFontSizeKey = "MacCalendarApp.dayFontSize"
+    public static let hourLineIntervalKey = "MacCalendarApp.hourLineInterval"
     public static let appearanceKey = "MacCalendarApp.appearance"
     public static let viewModeKey = "MacCalendarApp.viewMode"
     public static let userCountryKey = "MacCalendarApp.userCountry"
     public static let readOnlyKey = "MacCalendarApp.readOnly"
+    public static let showDayAgendaKey = "MacCalendarApp.showDayAgenda"
 
-    /// Clamps a requested zoom scale within `[minZoom, maxZoom]`.
-    public static func clampedZoom(_ value: Double) -> Double {
-        guard value.isFinite else { return defaultZoom }
-        return min(max(value, minZoom), maxZoom)
+    public static let dayFontSizeRange: ClosedRange<Double> = 9.0...20.0
+    public static let defaultDayFontSize: Double = 12.5
+    /// Hours between emphasized timeline lines; `0` turns emphasis off.
+    public static let hourLineIntervals = [0, 1, 2, 3, 4, 6]
+    public static let defaultHourLineInterval = 2
+
+    public static func clampedDayFontSize(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultDayFontSize }
+        return min(max(value, dayFontSizeRange.lowerBound), dayFontSizeRange.upperBound)
+    }
+
+    public static func validHourLineInterval(_ value: Int) -> Int {
+        hourLineIntervals.contains(value) ? value : defaultHourLineInterval
+    }
+
+    public static func isEmphasizedHour(_ hour: Int, interval: Int) -> Bool {
+        interval > 0 && hour % interval == 0
+    }
+}
+
+/// Fixed calendar view layouts.
+public nonisolated enum LayoutDensity: String, CaseIterable, Identifiable, Sendable {
+    case compact
+    case normal
+    case large
+
+    public var id: String { rawValue }
+
+    public var displayName: String { rawValue.capitalized }
+
+    /// Multiplier applied to the views' base fonts and row heights.
+    public var scale: Double {
+        switch self {
+        case .compact: return 0.85
+        case .normal: return 1.0
+        case .large: return 1.3
+        }
     }
 }
 

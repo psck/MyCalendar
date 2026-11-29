@@ -29,7 +29,12 @@ public final class CalendarStore {
     // MARK: - Navigation & Preferences State
 
     public var selectedDate: Date
-    public var displayedDate: Date
+    public var displayedDate: Date {
+        // Runs on every assignment, so "Today" also resets a sidebar month browsed elsewhere.
+        didSet { miniMonthDate = displayedDate }
+    }
+    /// Month shown by the sidebar mini calendar; its arrows move it without moving the main view.
+    public var miniMonthDate: Date
 
     public var viewMode: CalendarViewMode {
         didSet {
@@ -39,14 +44,38 @@ public final class CalendarStore {
 
     public var searchQuery: String = ""
 
-    public var zoomLevel: Double {
+    public var layoutDensity: LayoutDensity {
         didSet {
-            let clamped = AppPreferences.clampedZoom(zoomLevel)
-            if clamped != zoomLevel {
-                zoomLevel = clamped
+            userDefaults.set(layoutDensity.rawValue, forKey: AppPreferences.layoutDensityKey)
+        }
+    }
+
+    public var dayFontSize: Double {
+        didSet {
+            let clamped = AppPreferences.clampedDayFontSize(dayFontSize)
+            if clamped != dayFontSize {
+                dayFontSize = clamped
                 return
             }
-            userDefaults.set(zoomLevel, forKey: AppPreferences.zoomLevelKey)
+            userDefaults.set(dayFontSize, forKey: AppPreferences.dayFontSizeKey)
+        }
+    }
+
+    public var hourLineInterval: Int {
+        didSet {
+            let valid = AppPreferences.validHourLineInterval(hourLineInterval)
+            if valid != hourLineInterval {
+                hourLineInterval = valid
+                return
+            }
+            userDefaults.set(hourLineInterval, forKey: AppPreferences.hourLineIntervalKey)
+        }
+    }
+
+    /// Whether the Day view shows the agenda side panel.
+    public var showDayAgenda: Bool {
+        didSet {
+            userDefaults.set(showDayAgenda, forKey: AppPreferences.showDayAgendaKey)
         }
     }
 
@@ -142,6 +171,7 @@ public final class CalendarStore {
         let cal = BilingualDateFormatter.makeMondayFirstCalendar()
         self.selectedDate = cal.startOfDay(for: now)
         self.displayedDate = cal.startOfDay(for: now)
+        self.miniMonthDate = cal.startOfDay(for: now)
         self.embeddedEvents = EmbeddedHolidaysProvider.allEvents(calendar: cal)
 
         if let storedMode = userDefaults.string(forKey: AppPreferences.viewModeKey),
@@ -151,11 +181,17 @@ public final class CalendarStore {
             self.viewMode = .month
         }
 
-        if userDefaults.object(forKey: AppPreferences.zoomLevelKey) != nil {
-            self.zoomLevel = AppPreferences.clampedZoom(userDefaults.double(forKey: AppPreferences.zoomLevelKey))
-        } else {
-            self.zoomLevel = AppPreferences.defaultZoom
-        }
+        self.layoutDensity = userDefaults.string(forKey: AppPreferences.layoutDensityKey)
+            .flatMap(LayoutDensity.init(rawValue:)) ?? .compact
+        self.dayFontSize = AppPreferences.clampedDayFontSize(
+            userDefaults.object(forKey: AppPreferences.dayFontSizeKey) as? Double
+                ?? AppPreferences.defaultDayFontSize
+        )
+        self.hourLineInterval = AppPreferences.validHourLineInterval(
+            userDefaults.object(forKey: AppPreferences.hourLineIntervalKey) as? Int
+                ?? AppPreferences.defaultHourLineInterval
+        )
+        userDefaults.removeObject(forKey: "MacCalendarApp.zoomLevel") // retired zoom setting
 
         if let storedAppearance = userDefaults.string(forKey: AppPreferences.appearanceKey),
            let parsedAppearance = AppAppearance(rawValue: storedAppearance) {
@@ -172,6 +208,7 @@ public final class CalendarStore {
         }
 
         self.isReadOnly = userDefaults.bool(forKey: AppPreferences.readOnlyKey)
+        self.showDayAgenda = userDefaults.bool(forKey: AppPreferences.showDayAgendaKey)
 
         loadInitialState()
     }
@@ -565,7 +602,7 @@ public final class CalendarStore {
         backgroundRefreshTask = nil
     }
 
-    // MARK: - Navigation & Zoom API
+    // MARK: - Navigation API
 
     public func goToToday() {
         let today = calendar.startOfDay(for: Date())
@@ -608,22 +645,6 @@ public final class CalendarStore {
         newEventInitialDate = initialDate ?? selectedDate
         editingEvent = nil
         isPresentingNewEventSheet = true
-    }
-
-    public func zoomIn() {
-        setZoom(zoomLevel + AppPreferences.zoomStep)
-    }
-
-    public func zoomOut() {
-        setZoom(zoomLevel - AppPreferences.zoomStep)
-    }
-
-    public func resetZoom() {
-        setZoom(AppPreferences.defaultZoom)
-    }
-
-    public func setZoom(_ value: Double) {
-        zoomLevel = AppPreferences.clampedZoom(value)
     }
 
     // MARK: - Internal Helpers
