@@ -55,26 +55,28 @@ public nonisolated enum TimelineLayoutHelper {
         minimumDurationMinutes: Double = 30
     ) -> [TimelineEventLayout] {
         let dayStart = calendar.startOfDay(for: date)
+        guard let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
         let minDuration = max(1.0, minimumDurationMinutes)
+
+        // Wall-clock position: time elapsed since midnight is off by an hour on DST transition days.
+        func wallMinutes(_ instant: Date) -> Double {
+            if instant < dayStart { return 0.0 }
+            if instant >= nextDayStart { return minutesPerDay }
+            let parts = calendar.dateComponents([.hour, .minute, .second], from: instant)
+            return Double((parts.hour ?? 0) * 60 + (parts.minute ?? 0)) + Double(parts.second ?? 0) / 60.0
+        }
 
         let items: [ClampedItem] = occurrences.compactMap { occurrence in
             guard !occurrence.isAllDay else { return nil }
 
-            let rawStart = occurrence.startDate.timeIntervalSince(dayStart) / 60.0
-            let rawEnd = occurrence.endDate.timeIntervalSince(dayStart) / 60.0
+            let start = occurrence.startDate
+            let end = occurrence.endDate
 
             // Exclude events completely before or after this day.
-            if rawStart >= minutesPerDay {
-                return nil
-            }
-            if rawEnd == rawStart {
-                guard rawStart >= 0.0 else { return nil }
-            } else {
-                guard rawEnd > 0.0 else { return nil }
-            }
+            guard start < nextDayStart, end == start ? start >= dayStart : end > dayStart else { return nil }
 
-            let clampedStart = min(max(rawStart, 0.0), minutesPerDay)
-            let clampedEnd = min(max(rawEnd, clampedStart), minutesPerDay)
+            let clampedStart = wallMinutes(start)
+            let clampedEnd = max(wallMinutes(end), clampedStart)
             let actualDuration = max(0.0, clampedEnd - clampedStart)
             let availableMinutes = max(1.0, minutesPerDay - clampedStart)
             let effectiveDuration = min(max(actualDuration, minDuration), availableMinutes)

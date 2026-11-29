@@ -118,6 +118,8 @@ public nonisolated struct CalendarEvent: Identifiable, Hashable, Codable, Sendab
     public var recurrenceRule: RecurrenceRule?
     public var exceptionDates: [Date]
     public var isReadOnly: Bool
+    /// Zone a timed event's recurrence is expanded in; `nil` (floating, all-day) follows the viewer's zone.
+    public var timeZoneIdentifier: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -129,10 +131,11 @@ public nonisolated struct CalendarEvent: Identifiable, Hashable, Codable, Sendab
         location: String = "",
         notes: String = "",
         urlString: String = "",
-        calendarId: String = "work",
+        calendarId: String = "",
         recurrenceRule: RecurrenceRule? = nil,
         exceptionDates: [Date] = [],
-        isReadOnly: Bool = false
+        isReadOnly: Bool = false,
+        timeZoneIdentifier: String? = nil
     ) {
         self.id = id
         self.uid = uid
@@ -147,6 +150,88 @@ public nonisolated struct CalendarEvent: Identifiable, Hashable, Codable, Sendab
         self.recurrenceRule = recurrenceRule
         self.exceptionDates = exceptionDates
         self.isReadOnly = isReadOnly
+        self.timeZoneIdentifier = isAllDay ? nil : timeZoneIdentifier
+    }
+}
+
+public nonisolated extension CalendarEvent {
+    private enum CodingKeys: String, CodingKey {
+        case id, uid, title, startDate, endDate, isAllDay, location, notes, urlString, calendarId
+        case recurrenceRule, exceptionDates, isReadOnly, timeZoneIdentifier
+        // Calendar days of an all-day event as [year, month, day], so they survive a time zone change.
+        case startDay, endDay, exceptionDays, untilDay
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        uid = try values.decode(String.self, forKey: .uid)
+        title = try values.decode(String.self, forKey: .title)
+        startDate = try values.decode(Date.self, forKey: .startDate)
+        endDate = try values.decode(Date.self, forKey: .endDate)
+        isAllDay = try values.decode(Bool.self, forKey: .isAllDay)
+        location = try values.decode(String.self, forKey: .location)
+        notes = try values.decode(String.self, forKey: .notes)
+        urlString = try values.decode(String.self, forKey: .urlString)
+        calendarId = try values.decode(String.self, forKey: .calendarId)
+        recurrenceRule = try values.decodeIfPresent(RecurrenceRule.self, forKey: .recurrenceRule)
+        exceptionDates = try values.decode([Date].self, forKey: .exceptionDates)
+        isReadOnly = try values.decode(Bool.self, forKey: .isReadOnly)
+        timeZoneIdentifier = try values.decodeIfPresent(String.self, forKey: .timeZoneIdentifier)
+
+        guard isAllDay else { return }
+        timeZoneIdentifier = nil
+        let calendar = BilingualDateFormatter.makeMondayFirstCalendar()
+        func midnight(_ day: [Int]) -> Date? {
+            guard day.count == 3 else { return nil }
+            return calendar.date(from: DateComponents(year: day[0], month: day[1], day: day[2]))
+        }
+        func lastSecond(_ day: [Int]) -> Date? {
+            midnight(day).flatMap { calendar.date(bySettingHour: 23, minute: 59, second: 59, of: $0) }
+        }
+
+        if let start = try values.decodeIfPresent([Int].self, forKey: .startDay).flatMap(midnight),
+           let end = try values.decodeIfPresent([Int].self, forKey: .endDay).flatMap(lastSecond) {
+            startDate = start
+            endDate = max(end, start)
+        }
+        if let days = try values.decodeIfPresent([[Int]].self, forKey: .exceptionDays) {
+            exceptionDates = days.compactMap(midnight)
+        }
+        if let until = try values.decodeIfPresent([Int].self, forKey: .untilDay).flatMap(lastSecond) {
+            recurrenceRule?.until = until
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(uid, forKey: .uid)
+        try values.encode(title, forKey: .title)
+        try values.encode(startDate, forKey: .startDate)
+        try values.encode(endDate, forKey: .endDate)
+        try values.encode(isAllDay, forKey: .isAllDay)
+        try values.encode(location, forKey: .location)
+        try values.encode(notes, forKey: .notes)
+        try values.encode(urlString, forKey: .urlString)
+        try values.encode(calendarId, forKey: .calendarId)
+        try values.encodeIfPresent(recurrenceRule, forKey: .recurrenceRule)
+        try values.encode(exceptionDates, forKey: .exceptionDates)
+        try values.encode(isReadOnly, forKey: .isReadOnly)
+        try values.encodeIfPresent(timeZoneIdentifier, forKey: .timeZoneIdentifier)
+
+        // shortcut: days are read in the current zone, so an all-day event saved after the zone changed under a
+        // running app (or loaded from an old file abroad) gets no day keys; store days in the model if that matters.
+        let calendar = BilingualDateFormatter.makeMondayFirstCalendar()
+        guard isAllDay, startDate == calendar.startOfDay(for: startDate) else { return }
+        func day(_ date: Date) -> [Int] {
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            return [parts.year ?? 0, parts.month ?? 0, parts.day ?? 0]
+        }
+        try values.encode(day(startDate), forKey: .startDay)
+        try values.encode(day(endDate), forKey: .endDay)
+        try values.encode(exceptionDates.map(day), forKey: .exceptionDays)
+        try values.encodeIfPresent(recurrenceRule?.until.map(day), forKey: .untilDay)
     }
 }
 
@@ -190,30 +275,6 @@ public nonisolated enum CalendarViewMode: String, CaseIterable, Identifiable, Co
     case year = "Year"
 
     public var id: String { rawValue }
-
-    /// SF Symbol representing this view mode.
-    public var systemImage: String {
-        switch self {
-        case .day:
-            return "calendar.day.timeline.left"
-        case .week:
-            return "rectangle.split.3x1"
-        case .month:
-            return "calendar"
-        case .year:
-            return "square.grid.3x3"
-        }
-    }
-
-    /// Keyboard shortcut digit (`"1"` through `"4"`).
-    public var shortcutKey: String {
-        switch self {
-        case .day: return "1"
-        case .week: return "2"
-        case .month: return "3"
-        case .year: return "4"
-        }
-    }
 }
 
 /// Application color scheme preference.

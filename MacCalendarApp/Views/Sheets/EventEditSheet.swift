@@ -218,7 +218,8 @@ public struct EventEditSheet: View {
             byDay: preservedRule?.byDay ?? [],
             byMonthDay: preservedRule?.byMonthDay ?? [],
             byMonth: preservedRule?.byMonth ?? [],
-            weekStart: preservedRule?.weekStart ?? .monday
+            weekStart: preservedRule?.weekStart ?? .monday,
+            bySetPos: preservedRule?.bySetPos
         )
     }
 
@@ -579,7 +580,8 @@ public struct EventEditSheet: View {
                 calendarId: targetCalendarId,
                 recurrenceRule: builtRecurrenceRule,
                 exceptionDates: existing.exceptionDates,
-                isReadOnly: false
+                isReadOnly: false,
+                timeZoneIdentifier: existing.timeZoneIdentifier
             )
             store.updateEvent(updated)
         } else {
