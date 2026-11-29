@@ -3,6 +3,16 @@ import Foundation
 import Testing
 @testable import MacCalendarApp
 
+private actor RequestRecorder {
+    private(set) var urls: [URL] = []
+    private(set) var ranOnMainThread = false
+
+    func record(_ url: URL, onMainThread: Bool) {
+        urls.append(url)
+        ranOnMainThread = ranOnMainThread || onMainThread
+    }
+}
+
 private actor MockFeedProvider {
     private var payload: String
 
@@ -301,6 +311,12 @@ struct CalendarStoreTests {
         let https = try SubscriptionService.normalizedURL(from: "https://example.com/work.ics")
         #expect(https.absoluteString == "https://example.com/work.ics")
 
+        let http = try SubscriptionService.normalizedURL(from: "HTTP://example.com:80/work.ics?key=1")
+        #expect(http.absoluteString == "https://example.com/work.ics?key=1")
+
+        let customPort = try SubscriptionService.normalizedURL(from: "http://example.com:8443/work.ics")
+        #expect(customPort.absoluteString == "https://example.com:8443/work.ics")
+
         let fileErr = #expect(throws: SubscriptionError.self) {
             try SubscriptionService.normalizedURL(from: "file:///etc/passwd")
         }
@@ -409,6 +425,154 @@ struct CalendarStoreTests {
         #expect(!refreshedEvents.contains { $0.uid == "holiday-1" })
         #expect(Set(refreshedEvents.map(\.uid)) == Set(["holiday-2", "holiday-3"]))
         #expect(store.calendarItem(for: subscribedCal.id)?.lastSyncError == nil)
+    }
+
+    private static let duplicateUIDFeed = [
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT", "UID:dup", "DTSTART:20261201T100000Z", "SUMMARY:Old", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:dup", "DTSTART:20261201T110000Z", "SUMMARY:New", "END:VEVENT",
+        "END:VCALENDAR"
+    ].joined(separator: "\r\n")
+
+    private func recordingService(_ recorder: RequestRecorder, statusCode: Int = 200) -> SubscriptionService {
+        let payload = Data(Self.duplicateUIDFeed.utf8)
+        return SubscriptionService { url in
+            await recorder.record(url, onMainThread: pthread_main_np() != 0)
+            let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            return (payload, response)
+        }
+    }
+
+    @Test("A stored http feed is fetched over https, off the main thread, with stable deduplicated events")
+    func storedHTTPSubscriptionRefresh() async throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let recorder = RequestRecorder()
+        let store = env.makeStore(subscriptionService: recordingService(recorder))
+        store.addCalendar(
+            CalendarItem(id: "feed", name: "Feed", hexColor: "#0A84FF", subscriptionURL: "http://mock.local/a.ics")
+        )
+
+        await store.refreshSubscription(calendarId: "feed")
+        let first = store.events
+        await store.refreshSubscription(calendarId: "feed")
+
+        #expect(first.map(\.title) == ["New"])
+        #expect(store.events.map(\.id) == first.map(\.id))
+        let urls = await recorder.urls
+        #expect(urls.map(\.absoluteString) == Array(repeating: "https://mock.local/a.ics", count: 2))
+        let ranOnMainThread = await recorder.ranOnMainThread
+        #expect(!ranOnMainThread)
+    }
+
+    @Test("A failed feed waits a full interval and only a manual refresh raises an alert")
+    func failedSubscriptionBackoff() async {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let recorder = RequestRecorder()
+        let store = env.makeStore(subscriptionService: recordingService(recorder, statusCode: 500))
+        let now = makeLocalDate(year: 2026, month: 11, day: 20, hour: 12)
+        store.addCalendar(
+            CalendarItem(
+                id: "feed",
+                name: "Feed",
+                hexColor: "#0A84FF",
+                subscriptionURL: "https://mock.local/a.ics",
+                refreshInterval: .hourly,
+                lastSyncedAt: now.addingTimeInterval(-7200)
+            )
+        )
+
+        for offset in [0.0, 60, 3599] {
+            await store.refreshDueSubscriptions(now: now.addingTimeInterval(offset))
+        }
+        var requests = await recorder.urls.count
+        #expect(requests == 1)
+        #expect(store.lastErrorMessage == nil)
+        #expect(store.calendarItem(for: "feed")?.lastSyncError != nil)
+
+        await store.refreshDueSubscriptions(now: now.addingTimeInterval(3600))
+        requests = await recorder.urls.count
+        #expect(requests == 2)
+        #expect(store.lastErrorMessage == nil)
+
+        await store.refreshSubscription(calendarId: "feed")
+        requests = await recorder.urls.count
+        #expect(requests == 3)
+        #expect(store.lastErrorMessage != nil)
+    }
+
+    @Test("An unreadable save file is backed up before anything can save over it", arguments: [false, true])
+    func unreadableSaveFileIsBackedUp(isReadOnly: Bool) throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let broken = Data("{ not json".utf8)
+        try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
+        try broken.write(to: env.fileURL)
+        env.userDefaults.set(isReadOnly, forKey: AppPreferences.readOnlyKey)
+
+        let store = env.makeStore(seedTestLocalCalendars: false)
+        // A visibility toggle saves in both modes.
+        store.toggleCalendarVisibility(id: EmbeddedHolidaysProvider.polandCalendarId)
+
+        let backups = try FileManager.default.contentsOfDirectory(atPath: env.tempDir.path)
+            .filter { $0.hasPrefix("calendar-store.unreadable-") }
+        #expect(backups.count == 1)
+        let backupName = try #require(backups.first)
+        #expect(try Data(contentsOf: env.tempDir.appendingPathComponent(backupName)) == broken)
+        #expect(store.lastErrorMessage?.contains(backupName) == true)
+        #expect(try PersistenceManager(fileURL: env.fileURL).load() != nil)
+    }
+
+    @Test("An unreadable save file that cannot be backed up is never overwritten")
+    func unreadableSaveFileWithoutBackupIsKept() throws {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let broken = Data("{ not json".utf8)
+        let files = FileManager.default
+        try files.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
+        try broken.write(to: env.fileURL)
+
+        // A non-writable directory makes the backup move fail.
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: env.tempDir.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: env.tempDir.path) }
+        let store = env.makeStore(seedTestLocalCalendars: false)
+        #expect(store.lastErrorMessage?.contains("could not be backed up") == true)
+
+        // Writing would succeed again now, so only the store's own guard protects the file.
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: env.tempDir.path)
+        store.lastErrorMessage = nil
+        store.addCalendar(CalendarItem(id: "new", name: "New", hexColor: "#0A84FF"))
+
+        #expect(try Data(contentsOf: env.fileURL) == broken)
+        #expect(store.lastErrorMessage?.contains("could not be backed up") == true)
+    }
+
+    @Test("searchResults lists matches from the displayed day first, then older ones newest first")
+    func searchResultsOrdering() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        // The "today" match starts before the displayed time but on the displayed day.
+        store.displayedDate = makeLocalDate(year: 2026, month: 11, day: 20, hour: 15)
+        for (title, month, day) in [("old", 3, 1), ("later", 12, 5), ("recent", 11, 19), ("today", 11, 20)] {
+            store.addEvent(
+                CalendarEvent(
+                    title: "Sync \(title)",
+                    startDate: makeLocalDate(year: 2026, month: month, day: day, hour: 9),
+                    endDate: makeLocalDate(year: 2026, month: month, day: day, hour: 10),
+                    calendarId: "work"
+                )
+            )
+        }
+        store.searchQuery = "sync"
+
+        #expect(store.searchResults.map(\.title) == ["Sync today", "Sync later", "Sync recent", "Sync old"])
     }
 
     @Test("Zoom controls adjust and clamp zoomLevel within AppPreferences bounds")

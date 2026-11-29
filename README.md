@@ -18,7 +18,7 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
 - **iCal (`.ics`) Import & Remote Subscriptions**
   - Pure-Swift RFC 5545 parser (`ICalParser`) supporting folded lines, full Polish/UTF-8 text, UTC / IANA / Windows timezones, `VALUE=DATE` all-day events, `DURATION`, `RRULE` expansion (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`), and `EXDATE` exclusions.
   - Import local `.ics` files via **File > Import iCal File…** (`⌘I`) or drag-and-drop onto the main window, choosing an existing calendar or creating a new one with automatic `UID` deduplication.
-  - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
+  - Subscribe to remote `https://` or `webcal://` feeds (`⌥⌘S`; `http://` addresses are upgraded to `https://`) with configurable refresh intervals (**Manual**, **15 min**, **Hourly**, **Daily**) and on-demand refresh (`⌘R`).
 - **Local In-App View Zoom**
   - Adjustable zoom level from `60%` to `200%` (default `100%`) via keyboard shortcuts (`⌘+`, `⌘-`, `⌘0`), trackpad pinch (`MagnifyGesture`), or toolbar controls.
   - Dynamically scales hour row height in Day & Week views, cell height and scrollable overflow in Month view, and month tile density in Year view.
