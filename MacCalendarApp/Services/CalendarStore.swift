@@ -2,14 +2,6 @@ import Foundation
 import Observation
 import SwiftUI
 
-public nonisolated enum CalendarStoreError: LocalizedError {
-    case readOnly
-
-    public var errorDescription: String? {
-        "Read-only mode is on. Turn it off in Settings to make changes."
-    }
-}
-
 /// A destructive action waiting for the user's confirmation.
 public nonisolated enum PendingDeletion: Equatable, Sendable {
     case event(CalendarEvent)
@@ -42,6 +34,9 @@ public final class CalendarStore {
         }
     }
 
+    /// Bumped by every jump (arrows, Today, date selection) so scrolling views move there.
+    public private(set) var navigationRequest = 0
+
     public var searchQuery: String = ""
 
     public var layoutDensity: LayoutDensity {
@@ -50,15 +45,9 @@ public final class CalendarStore {
         }
     }
 
+    /// Day number size in Month and Week views; follows the layout.
     public var dayFontSize: Double {
-        didSet {
-            let clamped = AppPreferences.clampedDayFontSize(dayFontSize)
-            if clamped != dayFontSize {
-                dayFontSize = clamped
-                return
-            }
-            userDefaults.set(dayFontSize, forKey: AppPreferences.dayFontSizeKey)
-        }
+        AppPreferences.defaultDayFontSize * layoutDensity.scale
     }
 
     public var hourLineInterval: Int {
@@ -91,8 +80,8 @@ public final class CalendarStore {
         }
     }
 
-    /// Blocks user changes to events, invites (`.ics` imports) and calendars.
-    /// Visibility toggles and refreshing existing subscriptions stay available.
+    /// Blocks user changes to events, invites (`.ics` imports) and local calendars; on by default.
+    /// Visibility toggles and managing subscriptions (the data sources) stay available.
     public var isReadOnly: Bool {
         didSet {
             userDefaults.set(isReadOnly, forKey: AppPreferences.readOnlyKey)
@@ -100,11 +89,10 @@ public final class CalendarStore {
             isPresentingNewEventSheet = false
             editingEvent = nil
             isPresentingNewCalendarSheet = false
-            editingCalendar = nil
-            isPresentingSubscribeSheet = false
+            if editingCalendar?.isSubscribed == false { editingCalendar = nil }
             isPresentingFileImporter = false
             pendingImport = nil
-            pendingDeletion = nil
+            if let pendingDeletion, !isAllowedWhileReadOnly(pendingDeletion) { self.pendingDeletion = nil }
         }
     }
 
@@ -134,7 +122,7 @@ public final class CalendarStore {
     /// Set by popovers and context menus; confirmed by the main window, which outlives them.
     public var pendingDeletion: PendingDeletion? {
         didSet {
-            if isReadOnly && pendingDeletion != nil { pendingDeletion = nil }
+            if isReadOnly, let pendingDeletion, !isAllowedWhileReadOnly(pendingDeletion) { self.pendingDeletion = nil }
         }
     }
 
@@ -148,6 +136,8 @@ public final class CalendarStore {
     @ObservationIgnored private let persistence: PersistenceManager
     @ObservationIgnored private let subscriptionService: SubscriptionService
     @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let credentials: CredentialStore
+    @ObservationIgnored private let log: AppLog
     @ObservationIgnored private let recurrenceExpander = RecurrenceExpander()
     @ObservationIgnored private let icalParser = ICalParser()
     @ObservationIgnored private let embeddedEvents: [CalendarEvent]
@@ -161,11 +151,15 @@ public final class CalendarStore {
     public init(
         persistence: PersistenceManager = PersistenceManager(),
         subscriptionService: SubscriptionService = SubscriptionService(),
-        userDefaults: UserDefaults = .standard
+        userDefaults: UserDefaults = .standard,
+        credentials: CredentialStore = .keychain,
+        log: AppLog = .shared
     ) {
         self.persistence = persistence
         self.subscriptionService = subscriptionService
         self.userDefaults = userDefaults
+        self.credentials = credentials
+        self.log = log
 
         let now = Date()
         let cal = BilingualDateFormatter.makeMondayFirstCalendar()
@@ -183,15 +177,12 @@ public final class CalendarStore {
 
         self.layoutDensity = userDefaults.string(forKey: AppPreferences.layoutDensityKey)
             .flatMap(LayoutDensity.init(rawValue:)) ?? .compact
-        self.dayFontSize = AppPreferences.clampedDayFontSize(
-            userDefaults.object(forKey: AppPreferences.dayFontSizeKey) as? Double
-                ?? AppPreferences.defaultDayFontSize
-        )
         self.hourLineInterval = AppPreferences.validHourLineInterval(
             userDefaults.object(forKey: AppPreferences.hourLineIntervalKey) as? Int
                 ?? AppPreferences.defaultHourLineInterval
         )
         userDefaults.removeObject(forKey: "MacCalendarApp.zoomLevel") // retired zoom setting
+        userDefaults.removeObject(forKey: "MacCalendarApp.dayFontSize") // follows the layout now
 
         if let storedAppearance = userDefaults.string(forKey: AppPreferences.appearanceKey),
            let parsedAppearance = AppAppearance(rawValue: storedAppearance) {
@@ -207,10 +198,11 @@ public final class CalendarStore {
             self.userCountry = UserCountry.fromCurrentLocale()
         }
 
-        self.isReadOnly = userDefaults.bool(forKey: AppPreferences.readOnlyKey)
+        self.isReadOnly = userDefaults.object(forKey: AppPreferences.readOnlyKey) as? Bool ?? true
         self.showDayAgenda = userDefaults.bool(forKey: AppPreferences.showDayAgendaKey)
 
         loadInitialState()
+        moveStoredURLCredentialsToKeychain()
     }
 
     // MARK: - Calendar Helpers
@@ -391,7 +383,15 @@ public final class CalendarStore {
     }
 
     public func deleteCalendar(id: String) {
-        guard !isReadOnly, !EmbeddedHolidaysProvider.calendarIds.contains(id) else { return }
+        guard !EmbeddedHolidaysProvider.calendarIds.contains(id),
+              !isReadOnly || calendarItem(for: id)?.isSubscribed == true else { return }
+        if calendarItem(for: id)?.isSubscribed == true {
+            do {
+                try credentials.save(SubscriptionSecrets(), for: id)
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
         calendars.removeAll { $0.id == id }
         events.removeAll { $0.calendarId == id }
         if editingCalendar?.id == id {
@@ -427,9 +427,14 @@ public final class CalendarStore {
             }
         }
 
-        let data = try Data(contentsOf: url)
         let defaultTarget = localCalendars.first?.id ?? ""
-        return try icalParser.parse(data: data, defaultCalendarId: defaultTarget, isReadOnly: false)
+        do {
+            let data = try Data(contentsOf: url)
+            return try icalParser.parse(data: data, defaultCalendarId: defaultTarget, isReadOnly: false)
+        } catch {
+            logError("import", "Could not read the .ics file: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// Commits a previously parsed `.ics` calendar into either an existing calendar or a newly created one.
@@ -480,6 +485,9 @@ public final class CalendarStore {
 
         pendingImport = nil
         persist()
+        let log = log
+        let summary = "Imported \(importedCount) events, \(parsed.warnings.count) warnings"
+        Task { await log.log(.info, "import", summary, calendarId: destinationId) }
         return importedCount
     }
 
@@ -488,22 +496,25 @@ public final class CalendarStore {
         urlString: String,
         name: String?,
         hexColor: String,
-        refreshInterval: CalendarRefreshInterval
+        refreshInterval: CalendarRefreshInterval,
+        connection: SubscriptionConnection = SubscriptionConnection(),
+        secrets: SubscriptionSecrets = SubscriptionSecrets(),
+        calendarId: String = UUID().uuidString
     ) async throws {
-        guard !isReadOnly else { throw CalendarStoreError.readOnly }
-        let normalizedURL = try SubscriptionService.normalizedURL(from: urlString)
-        let newCalendarId = UUID().uuidString
+        let source = try preparedSource(urlString, connection: connection, secrets: secrets)
 
-        syncingCalendarIds.insert(newCalendarId)
-        defer { syncingCalendarIds.remove(newCalendarId) }
+        syncingCalendarIds.insert(calendarId)
+        defer { syncingCalendarIds.remove(calendarId) }
 
         let parsed = try await subscriptionService.fetchCalendar(
-            from: normalizedURL.absoluteString,
-            calendarId: newCalendarId
+            from: source.url.absoluteString,
+            calendarId: calendarId,
+            connection: source.connection,
+            secrets: source.secrets
         )
-
-        // Re-check: read-only may have been switched on while awaiting the network.
-        guard !isReadOnly else { throw CalendarStoreError.readOnly }
+        // The sheet may have been cancelled while awaiting the network.
+        try Task.checkCancellation()
+        try credentials.save(source.secrets, for: calendarId)
 
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName: String
@@ -513,18 +524,19 @@ public final class CalendarStore {
                   !parsedName.isEmpty {
             resolvedName = parsedName
         } else {
-            resolvedName = normalizedURL.host ?? "Subscribed Calendar"
+            resolvedName = source.url.host ?? "Subscribed Calendar"
         }
 
         let item = CalendarItem(
-            id: newCalendarId,
+            id: calendarId,
             name: resolvedName,
             hexColor: hexColor,
             isVisible: true,
-            subscriptionURL: normalizedURL.absoluteString,
+            subscriptionURL: source.url.absoluteString,
             refreshInterval: refreshInterval,
             lastSyncedAt: Date(),
-            lastSyncError: nil
+            lastSyncError: nil,
+            connection: source.connection
         )
 
         calendars.append(item)
@@ -533,11 +545,63 @@ public final class CalendarStore {
         persist()
     }
 
+    /// Saves changed settings of an existing subscription. Call `refreshSubscription` to apply them.
+    public func updateSubscription(
+        calendarId: String,
+        urlString: String,
+        name: String,
+        hexColor: String,
+        refreshInterval: CalendarRefreshInterval,
+        connection: SubscriptionConnection,
+        secrets: SubscriptionSecrets
+    ) throws {
+        let source = try preparedSource(urlString, connection: connection, secrets: secrets)
+        guard let index = calendars.firstIndex(where: { $0.id == calendarId }) else { return }
+        try credentials.save(source.secrets, for: calendarId)
+
+        var item = calendars[index]
+        if item.subscriptionURL != source.url.absoluteString {
+            // Events of the previous address must not be shown under the new one.
+            events.removeAll { $0.calendarId == calendarId }
+            item.lastSyncedAt = nil
+        }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { item.name = trimmedName }
+        item.hexColor = hexColor
+        item.subscriptionURL = source.url.absoluteString
+        item.refreshInterval = refreshInterval
+        item.connection = source.connection
+        item.lastSyncError = nil
+        calendars[index] = item
+        lastRefreshAttempts[calendarId] = nil
+        persist()
+    }
+
+    /// Downloads a feed with the given settings without saving anything.
+    public func testSubscription(
+        calendarId: String,
+        urlString: String,
+        connection: SubscriptionConnection,
+        secrets: SubscriptionSecrets
+    ) async throws -> FeedResult {
+        let source = try preparedSource(urlString, connection: connection, secrets: secrets)
+        return try await subscriptionService.fetchFeed(
+            from: source.url.absoluteString,
+            calendarId: calendarId,
+            connection: source.connection,
+            secrets: source.secrets
+        )
+    }
+
+    public func subscriptionSecrets(for calendarId: String) -> SubscriptionSecrets {
+        credentials.secrets(for: calendarId)
+    }
+
     /// Refreshes a single subscribed calendar by downloading its latest `.ics` feed and replacing its events.
     /// A background refresh records a failure on the calendar only, without raising an alert.
     public func refreshSubscription(calendarId: String, isBackground: Bool = false, now: Date = Date()) async {
-        guard let calendarIndex = calendars.firstIndex(where: { $0.id == calendarId }),
-              let rawURL = calendars[calendarIndex].subscriptionURL,
+        guard let item = calendarItem(for: calendarId),
+              let rawURL = item.subscriptionURL,
               !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
@@ -547,13 +611,23 @@ public final class CalendarStore {
         defer { syncingCalendarIds.remove(calendarId) }
         lastRefreshAttempts[calendarId] = now
 
+        // Settings edited while downloading make this result stale.
+        func currentIndex() -> Int? {
+            calendars.firstIndex {
+                $0.id == calendarId && $0.subscriptionURL == rawURL && $0.connection == item.connection
+            }
+        }
+
         do {
-            let parsed = try await subscriptionService.fetchCalendar(from: rawURL, calendarId: calendarId)
+            let parsed = try await subscriptionService.fetchCalendar(
+                from: rawURL,
+                calendarId: calendarId,
+                connection: item.connection ?? SubscriptionConnection(),
+                secrets: credentials.secrets(for: calendarId)
+            )
 
             // Re-fetch index in case calendars mutated while awaiting network response.
-            guard let updatedIndex = calendars.firstIndex(where: { $0.id == calendarId }) else {
-                return
-            }
+            guard let updatedIndex = currentIndex() else { return }
 
             events.removeAll { $0.calendarId == calendarId }
             events.append(contentsOf: parsed.events)
@@ -561,9 +635,8 @@ public final class CalendarStore {
             calendars[updatedIndex].lastSyncError = nil
             persist()
         } catch {
-            if let updatedIndex = calendars.firstIndex(where: { $0.id == calendarId }) {
-                calendars[updatedIndex].lastSyncError = error.localizedDescription
-            }
+            guard let updatedIndex = currentIndex() else { return }
+            calendars[updatedIndex].lastSyncError = error.localizedDescription
             if !isBackground {
                 lastErrorMessage = error.localizedDescription
             }
@@ -608,6 +681,7 @@ public final class CalendarStore {
         let today = calendar.startOfDay(for: Date())
         selectedDate = today
         displayedDate = today
+        navigationRequest += 1
     }
 
     public func navigatePeriod(by delta: Int) {
@@ -629,6 +703,7 @@ public final class CalendarStore {
             if viewMode == .day {
                 selectedDate = displayedDate
             }
+            navigationRequest += 1
         }
     }
 
@@ -638,6 +713,15 @@ public final class CalendarStore {
         displayedDate = normalized
         if let mode {
             viewMode = mode
+        }
+        navigationRequest += 1
+    }
+
+    /// Records where the user scrolled to, without asking the views to jump.
+    public func showScrolledDate(_ date: Date) {
+        displayedDate = calendar.startOfDay(for: date)
+        if viewMode == .day {
+            selectedDate = displayedDate
         }
     }
 
@@ -657,6 +741,10 @@ public final class CalendarStore {
                 return now.timeIntervalSince(lastTried) >= interval ? item.id : nil
             }
             return item.id
+        }
+
+        if !dueIds.isEmpty {
+            await log.log(.debug, "refresh", "Background refresh of \(dueIds.count) due subscription(s)")
         }
 
         for id in dueIds {
@@ -681,6 +769,51 @@ public final class CalendarStore {
         }
     }
 
+    private func isAllowedWhileReadOnly(_ deletion: PendingDeletion) -> Bool {
+        if case .calendar(let item) = deletion { return item.isSubscribed }
+        return false
+    }
+
+    /// Normalizes a subscription address, moving any `user:password@` out of it.
+    private func preparedSource(
+        _ urlString: String,
+        connection: SubscriptionConnection,
+        secrets: SubscriptionSecrets
+    ) throws -> (url: URL, connection: SubscriptionConnection, secrets: SubscriptionSecrets) {
+        let clean = SubscriptionService.extractingCredentials(from: urlString, connection: connection, secrets: secrets)
+        var connection = clean.connection
+        var secrets = clean.secrets
+        // Only keep secrets that the chosen settings actually use.
+        if connection.auth == .none { secrets.auth = "" }
+        if connection.proxy == .none { secrets.proxyPassword = "" }
+        connection.proxyHost = connection.proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = try SubscriptionService.normalizedURL(from: clean.url, allowInsecureHTTP: connection.allowInsecureHTTP)
+        return (url, connection, secrets)
+    }
+
+    /// Older saves may hold `user:password@` inside a feed URL.
+    private func moveStoredURLCredentialsToKeychain() {
+        var changed = false
+        for index in calendars.indices {
+            guard let raw = calendars[index].subscriptionURL else { continue }
+            let id = calendars[index].id
+            let original = calendars[index].connection ?? SubscriptionConnection()
+            let clean = SubscriptionService.extractingCredentials(
+                from: raw, connection: original, secrets: credentials.secrets(for: id)
+            )
+            guard clean.url != raw.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+            do {
+                try credentials.save(clean.secrets, for: id)
+                calendars[index].subscriptionURL = clean.url
+                calendars[index].connection = clean.connection
+                changed = true
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
+        if changed { persist() }
+    }
+
     private func persist() {
         if let saveBlockedMessage {
             lastErrorMessage = saveBlockedMessage
@@ -691,7 +824,13 @@ public final class CalendarStore {
             try persistence.save(snapshot)
         } catch {
             lastErrorMessage = "Could not save calendar data: \(error.localizedDescription)"
+            logError("persistence", "Could not save calendar data: \(error.localizedDescription)")
         }
+    }
+
+    private func logError(_ category: String, _ message: String) {
+        let log = log
+        Task { await log.log(.error, category, message) }
     }
 
     private struct LegacySampleEventKey: Hashable {
@@ -758,6 +897,7 @@ public final class CalendarStore {
             }
         } catch {
             let reason = "Could not load saved calendar data: \(error.localizedDescription)"
+            logError("persistence", reason)
             do {
                 let backup = try persistence.backUpUnreadableFile()
                 lastErrorMessage = "\(reason)\nThe unreadable file was kept as \(backup.path)"

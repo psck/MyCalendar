@@ -45,6 +45,21 @@ struct TimelineLayoutHelperTests {
         )
     }
 
+    @Test("Conflicts are real overlaps of timed events, not back-to-back or all-day ones")
+    func conflicts() {
+        let occurrences = [
+            makeOccurrence(id: "long", title: "Long", start: makeDate(hour: 9), end: makeDate(hour: 12)),
+            makeOccurrence(id: "inside1", title: "A", start: makeDate(hour: 9, minute: 30), end: makeDate(hour: 10)),
+            makeOccurrence(id: "inside2", title: "B", start: makeDate(hour: 11), end: makeDate(hour: 11, minute: 30)),
+            makeOccurrence(id: "after", title: "Back to back", start: makeDate(hour: 12), end: makeDate(hour: 13)),
+            makeOccurrence(id: "next", title: "Back to back 2", start: makeDate(hour: 13), end: makeDate(hour: 14)),
+            makeOccurrence(id: "allday", title: "All", start: makeDate(hour: 0), end: makeDate(hour: 23), isAllDay: true)
+        ]
+
+        #expect(TimelineLayoutHelper.conflictingIDs(occurrences.reversed()) == ["long", "inside1", "inside2"])
+        #expect(TimelineLayoutHelper.conflictingIDs([]).isEmpty)
+    }
+
     @Test("Non-overlapping events each occupy column 0 of 1")
     func nonOverlappingEvents() {
         let day = makeDate(day: 15, hour: 0)

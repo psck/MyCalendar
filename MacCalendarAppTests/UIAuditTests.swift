@@ -248,6 +248,7 @@ struct UIAuditTests {
             persistence: PersistenceManager(fileURL: directory.appendingPathComponent("calendar-store.json")),
             userDefaults: defaults
         )
+        store.isReadOnly = false
         let calendarItem = CalendarItem(id: "work", name: "Work", hexColor: "#0A84FF")
         var event = series(start: date(warsaw, 2026, 11, 2, 10), rule: RecurrenceRule(frequency: .daily))
         event.calendarId = calendarItem.id

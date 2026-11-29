@@ -15,7 +15,6 @@ public struct ContentView: View {
     @State private var isDropTargeted: Bool = false
 
     private static let icsContentType: UTType = UTType(filenameExtension: "ics") ?? .data
-    private static let appleCalendarRed = Color(hex: "#FF3B30")
 
     public init(store: CalendarStore, appDelegate: AppDelegate? = nil) {
         self._store = Bindable(store)
@@ -77,7 +76,11 @@ public struct ContentView: View {
             CalendarEditSheet(store: store)
         }
         .sheet(item: $store.editingCalendar) { calendarItem in
-            CalendarEditSheet(store: store, calendarToEdit: calendarItem)
+            if calendarItem.isSubscribed {
+                SubscribeCalendarSheet(store: store, calendarToEdit: calendarItem)
+            } else {
+                CalendarEditSheet(store: store, calendarToEdit: calendarItem)
+            }
         }
         .sheet(isPresented: $store.isPresentingSubscribeSheet) {
             SubscribeCalendarSheet(store: store)
@@ -175,8 +178,6 @@ public struct ContentView: View {
     @ToolbarContentBuilder
     private var trailingToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            appearanceMenu
-
             SettingsLink {
                 Image(systemName: "gearshape")
             }
@@ -187,39 +188,7 @@ public struct ContentView: View {
             }
 
             searchButton
-
-            Button {
-                store.presentNewEventSheet(initialDate: store.selectedDate)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(Self.appleCalendarRed))
-            }
-            .buttonStyle(.plain)
-            .help("New Event (⌘N)")
-            .disabled(store.isReadOnly)
         }
-    }
-
-    private var appearanceMenu: some View {
-        Menu {
-            ForEach(AppAppearance.allCases) { mode in
-                Button {
-                    store.appearance = mode
-                } label: {
-                    if store.appearance == mode {
-                        Label(mode.rawValue, systemImage: "checkmark")
-                    } else {
-                        Label(mode.rawValue, systemImage: mode.systemImage)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: store.appearance.systemImage)
-        }
-        .help("Appearance: \(store.appearance.rawValue)")
     }
 
     @ViewBuilder

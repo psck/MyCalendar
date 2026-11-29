@@ -4,6 +4,7 @@ import Foundation
 /// Centralized identifiers for MacCalendarApp SwiftUI windows.
 public nonisolated enum AppWindowID {
     public static let mainCalendar = "main-calendar"
+    public static let logs = "debug-logs"
 }
 
 public extension AppAppearance {
@@ -115,5 +116,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return !className.contains("GlassEffect")
             && !className.contains("MenuBarExtra")
             && !className.contains("StatusBar")
+            && window.identifier?.rawValue.contains(AppWindowID.logs) != true
     }
 }

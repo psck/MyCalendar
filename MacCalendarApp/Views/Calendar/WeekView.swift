@@ -9,27 +9,55 @@ public struct WeekView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var activePopoverKey: String?
     @State private var didPerformInitialScroll = false
+    /// First of the seven visible days.
+    @State private var leadingDay: Int
+    @State private var strip = StripOffset()
 
     private let gutterWidth: CGFloat = 58.0
 
     public init(store: CalendarStore) {
         self.store = store
+        _leadingDay = State(initialValue: Self.mondayIndex(for: store))
+    }
+
+    /// Jumps show whole Monday-first weeks; scrolling may then start the window on any day.
+    private static func mondayIndex(for store: CalendarStore) -> Int {
+        ScrollIndex.week(of: store.displayedDate, calendar: store.calendar) * 7
     }
 
     public var body: some View {
         let cal = store.calendar
-        let weekDays = BilingualDateFormatter.weekDates(containing: store.displayedDate, calendar: cal)
+        let target = Self.mondayIndex(for: store)
+        let range = ScrollIndex.dayRange(including: target, calendar: cal)
+        let weekDays = (leadingDay..<leadingDay + 7).map { ScrollIndex.date(day: $0, calendar: cal) }
+        // Computed once per scroll step for the visible days and a week on each side.
+        let bufferedDays = (leadingDay - 7..<leadingDay + 14).map { ScrollIndex.date(day: $0, calendar: cal) }
         let zoom = store.layoutDensity.scale
         let hourHeight = max(32.0, 56.0 * zoom)
-        let dayData = computeWeekData(for: weekDays, calendar: cal)
+        let dayData = computeWeekData(for: bufferedDays, calendar: cal)
+        let headerDays = Array(leadingDay - 1...leadingDay + 7)
         let hasAnyAllDay = weekDays.contains { !(dayData.allDay[$0] ?? []).isEmpty }
 
         VStack(spacing: 0) {
             // Bilingual Week Header
-            weekTitleHeader(calendar: cal, zoom: zoom)
+            weekTitleHeader(weekDays: weekDays, calendar: cal, zoom: zoom)
 
-            // 7-Column Weekday + Date Badge Bar
-            dayColumnHeaders(weekDays: weekDays, holidaysByDay: dayData.localHolidays, calendar: cal)
+            // Weekday + Date Badge Bar, following the scrolled columns
+            HStack(spacing: 0) {
+                Color.clear
+                    .frame(width: gutterWidth, height: 1)
+
+                GeometryReader { geometry in
+                    StripFollower(
+                        offset: strip, days: headerDays, leading: leadingDay,
+                        lowerBound: range.lowerBound, fallbackWidth: geometry.size.width / 7
+                    ) { index in
+                        let day = ScrollIndex.date(day: index, calendar: cal)
+                        dayColumnHeader(day: day, holidays: dayData.localHolidays[day] ?? [], calendar: cal)
+                    }
+                }
+                .frame(height: headerHeight(hasHoliday: weekDays.contains { dayData.localHolidays[$0] != nil }))
+            }
 
             Divider()
 
@@ -37,6 +65,8 @@ public struct WeekView: View {
             if hasAnyAllDay {
                 allDayStrip(
                     weekDays: weekDays,
+                    headerDays: headerDays,
+                    lowerBound: range.lowerBound,
                     allDayByDay: dayData.allDay,
                     holidaysByDay: dayData.localHolidays,
                     zoom: zoom,
@@ -50,6 +80,8 @@ public struct WeekView: View {
                 ScrollView(.vertical) {
                     timelineBody(
                         weekDays: weekDays,
+                        range: range,
+                        target: target,
                         timedByDay: dayData.timed,
                         holidaysByDay: dayData.localHolidays,
                         hourHeight: hourHeight,
@@ -73,9 +105,13 @@ public struct WeekView: View {
     // MARK: - Header & Column Badges
 
     @ViewBuilder
-    private func weekTitleHeader(calendar: Calendar, zoom: Double) -> some View {
+    private func weekTitleHeader(weekDays: [Date], calendar: Calendar, zoom: Double) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(BilingualDateFormatter.bilingualWeekTitle(containing: store.displayedDate, calendar: calendar))
+            Text(BilingualDateFormatter.bilingualRangeTitle(
+                from: weekDays.first ?? store.displayedDate,
+                to: weekDays.last ?? store.displayedDate,
+                calendar: calendar
+            ))
                 .font(.system(size: max(15, min(24, 19 * zoom)), weight: .bold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -88,21 +124,20 @@ public struct WeekView: View {
         .padding(.bottom, 6)
     }
 
+    /// The header sits in a `GeometryReader`, so its height has to be stated.
+    private func headerHeight(hasHoliday: Bool) -> CGFloat {
+        CGFloat(store.dayFontSize * 1.85) + (hasHoliday ? 48 : 32)
+    }
+
     @ViewBuilder
-    private func dayColumnHeaders(
-        weekDays: [Date],
-        holidaysByDay: [Date: [EventOccurrence]],
+    private func dayColumnHeader(
+        day: Date,
+        holidays: [EventOccurrence],
         calendar: Calendar
     ) -> some View {
-        HStack(spacing: 0) {
-            Color.clear
-                .frame(width: gutterWidth, height: 1)
-
-            ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
                 let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
                 let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
-                let isWeekend = index >= 5
-                let holidays = holidaysByDay[day] ?? []
+                let isWeekend = isWeekendDay(day, calendar: calendar)
                 let isLocalHoliday = !holidays.isEmpty
                 let holidayTitle = holidays.map(\.title).joined(separator: " • ")
                 let dayNum = calendar.component(.day, from: day)
@@ -176,10 +211,6 @@ public struct WeekView: View {
                 .onTapGesture(count: 1) {
                     store.selectedDate = day
                 }
-            }
-        }
-        // Without this the header shares the window height with the timeline.
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Sticky All-Day Strip
@@ -187,6 +218,8 @@ public struct WeekView: View {
     @ViewBuilder
     private func allDayStrip(
         weekDays: [Date],
+        headerDays: [Int],
+        lowerBound: Int,
         allDayByDay: [Date: [EventOccurrence]],
         holidaysByDay: [Date: [EventOccurrence]],
         zoom: Double,
@@ -197,18 +230,23 @@ public struct WeekView: View {
         let stripHeight = min(88.0, CGFloat(maxCount) * (pillHeight + 3.0) + 8.0)
 
         HStack(alignment: .top, spacing: 0) {
+            // Padding included, the label is exactly as wide as the gutter, keeping the columns aligned.
             Text("all-day")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-                .frame(width: gutterWidth, alignment: .trailing)
+                .frame(width: gutterWidth - 8, alignment: .trailing)
                 .padding(.trailing, 8)
                 .padding(.top, 6)
 
-            ScrollView(.vertical) {
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
+            GeometryReader { geometry in
+              ScrollView(.vertical) {
+                    StripFollower(
+                        offset: strip, days: headerDays, leading: leadingDay,
+                        lowerBound: lowerBound, fallbackWidth: geometry.size.width / 7
+                    ) { index in
+                        let day = ScrollIndex.date(day: index, calendar: calendar)
                         let items = allDayByDay[day] ?? []
-                        let isWeekend = index >= 5
+                        let isWeekend = isWeekendDay(day, calendar: calendar)
                         let isLocalHoliday = !(holidaysByDay[day] ?? []).isEmpty
 
                         VStack(alignment: .leading, spacing: 3) {
@@ -236,7 +274,7 @@ public struct WeekView: View {
                             }
                         )
                     }
-                }
+              }
             }
             .frame(height: stripHeight)
         }
@@ -301,6 +339,8 @@ public struct WeekView: View {
     @ViewBuilder
     private func timelineBody(
         weekDays: [Date],
+        range: ClosedRange<Int>,
+        target: Int,
         timedByDay: [Date: [EventOccurrence]],
         holidaysByDay: [Date: [EventOccurrence]],
         hourHeight: CGFloat,
@@ -351,31 +391,43 @@ public struct WeekView: View {
                     }
                     .frame(width: gutterWidth, height: totalHeight)
 
-                    // 7 Day Columns
-                    HStack(spacing: 0) {
-                        ForEach(Array(weekDays.enumerated()), id: \.element) { index, day in
-                            let isWeekend = index >= 5
-                            let isToday = (index == todayIndex)
-                            let isLocalHoliday = !(holidaysByDay[day] ?? []).isEmpty
-                            let layouts = TimelineLayoutHelper.layout(
-                                occurrences: timedByDay[day] ?? [],
-                                on: day,
-                                calendar: calendar
-                            )
+                    // Day columns, scrolling sideways one day at a time
+                    GeometryReader { geometry in
+                        let columnWidth = max(1, geometry.size.width / 7)
+
+                        SteppedScrollView(
+                            axis: .horizontal,
+                            range: range,
+                            itemLength: columnWidth,
+                            target: target,
+                            jumpToken: store.navigationRequest,
+                            offset: strip,
+                            onStep: { day, byUser in
+                                leadingDay = day
+                                if byUser {
+                                    store.showScrolledDate(ScrollIndex.date(day: day, calendar: calendar))
+                                }
+                            }
+                        ) { index in
+                            let day = ScrollIndex.date(day: index, calendar: calendar)
+                            let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
 
                             dayColumn(
                                 day: day,
-                                layouts: layouts,
+                                layouts: TimelineLayoutHelper.layout(
+                                    occurrences: timedByDay[day] ?? [],
+                                    on: day,
+                                    calendar: calendar
+                                ),
                                 hourHeight: hourHeight,
                                 totalHeight: totalHeight,
                                 zoom: zoom,
-                                isWeekend: isWeekend,
+                                isWeekend: isWeekendDay(day, calendar: calendar),
                                 isToday: isToday,
-                                isLocalHoliday: isLocalHoliday,
+                                isLocalHoliday: holidaysByDay[day] != nil,
                                 nowY: isToday ? nowY : nil,
                                 calendar: calendar
                             )
-                            .frame(maxWidth: .infinity)
                         }
                     }
                     .frame(height: totalHeight)
@@ -442,6 +494,8 @@ public struct WeekView: View {
                 let columnWidth = columnGeo.size.width
                 let horizontalGap: CGFloat = 2.0
 
+                let conflicts = TimelineLayoutHelper.conflictingIDs(layouts.map(\.occurrence))
+
                 ForEach(layouts) { item in
                     let totalCols = CGFloat(max(1, item.totalColumns))
                     let cardWidth = max(16.0, (columnWidth - horizontalGap * (totalCols + 1)) / totalCols)
@@ -453,7 +507,8 @@ public struct WeekView: View {
                         item: item,
                         day: day,
                         cardHeight: cardHeight,
-                        zoom: zoom
+                        zoom: zoom,
+                        hasConflict: conflicts.contains(item.occurrence.id)
                     )
                     .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
                     .offset(x: xOffset, y: yOffset)
@@ -489,7 +544,8 @@ public struct WeekView: View {
         item: TimelineEventLayout,
         day: Date,
         cardHeight: CGFloat,
-        zoom: Double
+        zoom: Double,
+        hasConflict: Bool
     ) -> some View {
         let occurrence = item.occurrence
         let calColor = store.color(forCalendarId: occurrence.calendarId)
@@ -504,6 +560,10 @@ public struct WeekView: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 3) {
+                    if hasConflict {
+                        ConflictMark(size: detailSize)
+                    }
+
                     Text(occurrence.title)
                         .font(.system(size: titleSize, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -554,8 +614,8 @@ public struct WeekView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .strokeBorder(
-                    calColor.opacity(activePopoverKey == key ? 0.95 : 0.45),
-                    lineWidth: activePopoverKey == key ? 1.5 : 0.75
+                    hasConflict ? Color.orange : calColor.opacity(activePopoverKey == key ? 0.95 : 0.45),
+                    lineWidth: hasConflict || activePopoverKey == key ? 1.5 : 0.75
                 )
         )
         .contentShape(Rectangle())
@@ -592,6 +652,11 @@ public struct WeekView: View {
 
     private var weekendTint: Color {
         colorScheme == .dark ? Color.white.opacity(0.03) : Color.black.opacity(0.022)
+    }
+
+    private func isWeekendDay(_ day: Date, calendar: Calendar) -> Bool {
+        let weekday = calendar.component(.weekday, from: day)
+        return weekday == 1 || weekday == 7
     }
 
     private var localHolidayColumnTint: Color {
@@ -647,5 +712,18 @@ public struct WeekView: View {
         }
 
         return (allDay, timed, localHolidays)
+    }
+}
+
+/// Warning shown on an event that overlaps another one, shared by the Week and Day views.
+struct ConflictMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: size))
+            .foregroundStyle(.orange)
+            .help("Overlaps another event")
+            .accessibilityLabel("Overlaps another event")
     }
 }

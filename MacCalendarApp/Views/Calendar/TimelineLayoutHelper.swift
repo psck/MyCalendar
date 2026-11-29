@@ -30,6 +30,25 @@ public nonisolated struct TimelineEventLayout: Identifiable, Hashable, Sendable 
 public nonisolated enum TimelineLayoutHelper {
     private static let minutesPerDay: Double = 1440.0
 
+    /// IDs of timed occurrences whose real time ranges overlap another one; back-to-back is not a clash.
+    public static func conflictingIDs(_ occurrences: [EventOccurrence]) -> Set<String> {
+        let timed = occurrences.filter { !$0.isAllDay }.sorted {
+            $0.startDate != $1.startDate ? $0.startDate < $1.startDate : $0.endDate > $1.endDate
+        }
+        var result: Set<String> = []
+        var latest: EventOccurrence?
+        for item in timed {
+            if let latest, item.startDate < latest.endDate {
+                result.insert(latest.id)
+                result.insert(item.id)
+            }
+            if item.endDate > (latest?.endDate ?? .distantPast) {
+                latest = item
+            }
+        }
+        return result
+    }
+
     private struct ClampedItem: Sendable {
         let occurrence: EventOccurrence
         let startMinutes: Double

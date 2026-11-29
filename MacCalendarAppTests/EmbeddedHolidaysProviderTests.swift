@@ -10,10 +10,10 @@ struct EmbeddedHolidaysProviderTests {
         return cal.date(from: DateComponents(year: year, month: month, day: day))!
     }
 
-    @Test("Provides all three embedded bank holiday calendars with distinct IDs")
+    @Test("Provides all four embedded holiday calendars with distinct IDs")
     func embeddedCalendarsMetadata() {
         let calendars = EmbeddedHolidaysProvider.calendars
-        #expect(calendars.count == 3)
+        #expect(calendars.count == 4)
         #expect(Set(calendars.map(\.id)) == EmbeddedHolidaysProvider.calendarIds)
         #expect(calendars.allSatisfy { $0.isEmbedded })
         #expect(calendars.allSatisfy { !$0.isSubscribed })
@@ -80,6 +80,32 @@ struct EmbeddedHolidaysProviderTests {
         #expect(hasHoliday(calendarId: EmbeddedHolidaysProvider.indiaCalendarId, year: 2030, month: 10, day: 26, containing: "Diwali"))
     }
 
+    @Test("China has 13 statutory days a year with lunar festivals matching the Chinese calendar")
+    func chinaHolidays() {
+        let cal = BilingualDateFormatter.makeMondayFirstCalendar()
+        var lunar = Calendar(identifier: .chinese)
+        lunar.timeZone = cal.timeZone
+        let china = EmbeddedHolidaysProvider.allEvents(calendar: cal)
+            .filter { $0.calendarId == EmbeddedHolidaysProvider.chinaCalendarId }
+        let expected = ["Spring Festival": (1, 1), "Dragon Boat Festival": (5, 5), "Mid-Autumn Festival": (8, 15)]
+
+        for year in 2026...2030 {
+            let ofYear = china.filter { cal.component(.year, from: $0.startDate) == year }
+            #expect(ofYear.count == 13)
+            for (title, day) in expected {
+                // The first of the title's days, at noon to stay clear of day boundaries.
+                guard let first = ofYear.filter({ $0.title == title }).map(\.startDate).min() else {
+                    Issue.record("Missing \(title) \(year)")
+                    continue
+                }
+                let parts = lunar.dateComponents([.month, .day], from: first.addingTimeInterval(12 * 3600))
+                #expect(parts.month == day.0 && parts.day == day.1, "\(title) \(year)")
+            }
+        }
+        #expect(UserCountry.fromRegionCode("CN") == .china)
+        #expect(UserCountry.china.holidayCalendarId == EmbeddedHolidaysProvider.chinaCalendarId)
+    }
+
     @Test("CalendarStore surfaces embedded holidays, respects visibility toggles, and blocks deletion")
     func storeEmbeddedHolidayIntegration() {
         let id = UUID().uuidString
@@ -98,7 +124,7 @@ struct EmbeddedHolidaysProviderTests {
             userDefaults: userDefaults
         )
 
-        #expect(store.embeddedCalendars.count == 3)
+        #expect(store.embeddedCalendars.count == 4)
         #expect(store.localCalendars.allSatisfy { !$0.isEmbedded })
         #expect(store.events.isEmpty)
 

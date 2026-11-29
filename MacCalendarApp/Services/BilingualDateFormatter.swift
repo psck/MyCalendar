@@ -91,7 +91,15 @@ public nonisolated enum BilingualDateFormatter {
         guard let first = dates.first, let last = dates.last else {
             return bilingualMonthYear(for: date, calendar: calendar)
         }
+        return bilingualRangeTitle(from: first, to: last, calendar: calendar)
+    }
 
+    /// Month title for the days `first`...`last`, such as `"November / Listopad – December / Grudzień 2026"`.
+    public static func bilingualRangeTitle(
+        from first: Date,
+        to last: Date,
+        calendar: Calendar = makeMondayFirstCalendar()
+    ) -> String {
         let startComps = calendar.dateComponents([.year, .month], from: first)
         let endComps = calendar.dateComponents([.year, .month], from: last)
         let startYear = startComps.year ?? 2026

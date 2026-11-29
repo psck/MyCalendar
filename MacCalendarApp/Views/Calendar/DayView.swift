@@ -10,6 +10,7 @@ public struct DayView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var activePopoverKey: String?
     @State private var didPerformInitialScroll = false
+    @State private var strip = StripOffset()
 
     private let gutterWidth: CGFloat = 64.0
     private let agendaPanelWidth: CGFloat = 256.0
@@ -25,13 +26,6 @@ public struct DayView: View {
         let localHolidays = allOccurrences.filter { store.isLocalPublicHoliday($0) }
         let regularOccurrences = allOccurrences.filter { !store.isLocalPublicHoliday($0) }
         let allDayEvents = regularOccurrences.filter(\.isAllDay)
-        let timedEvents = regularOccurrences.filter { !$0.isAllDay }
-        let isLocalHoliday = !localHolidays.isEmpty
-        let layouts = TimelineLayoutHelper.layout(
-            occurrences: timedEvents,
-            on: day,
-            calendar: cal
-        )
         let zoom = store.layoutDensity.scale
         let hourHeight = max(36.0, 64.0 * zoom)
 
@@ -60,8 +54,6 @@ public struct DayView: View {
                         ScrollView(.vertical) {
                             timelineContent(
                                 day: day,
-                                layouts: layouts,
-                                isLocalHoliday: isLocalHoliday,
                                 hourHeight: hourHeight,
                                 zoom: zoom,
                                 calendar: cal
@@ -247,8 +239,6 @@ public struct DayView: View {
     @ViewBuilder
     private func timelineContent(
         day: Date,
-        layouts: [TimelineEventLayout],
-        isLocalHoliday: Bool,
         hourHeight: CGFloat,
         zoom: Double,
         calendar: Calendar
@@ -294,7 +284,62 @@ public struct DayView: View {
                 }
                 .frame(width: gutterWidth, height: totalHeight)
 
-                // Day Timeline Column
+                // Day columns, scrolling sideways one day per page
+                GeometryReader { geometry in
+                    let target = ScrollIndex.day(of: day, calendar: calendar)
+
+                    SteppedScrollView(
+                        axis: .horizontal,
+                        range: ScrollIndex.dayRange(including: target, calendar: calendar),
+                        itemLength: max(1, geometry.size.width),
+                        target: target,
+                        jumpToken: store.navigationRequest,
+                        offset: strip,
+                        onStep: { index, byUser in
+                            if byUser {
+                                store.showScrolledDate(ScrollIndex.date(day: index, calendar: calendar))
+                            }
+                        }
+                    ) { index in
+                        dayTimeline(
+                            day: ScrollIndex.date(day: index, calendar: calendar),
+                            now: now,
+                            hourHeight: hourHeight,
+                            zoom: zoom,
+                            calendar: calendar
+                        )
+                    }
+                }
+                .frame(height: totalHeight)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color(NSColor.separatorColor).opacity(0.6))
+                        .frame(width: 0.5)
+                }
+            }
+            .frame(height: totalHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func dayTimeline(
+        day: Date,
+        now: Date,
+        hourHeight: CGFloat,
+        zoom: Double,
+        calendar: Calendar
+    ) -> some View {
+        let occurrences = store.occurrences(on: day)
+        let isLocalHoliday = occurrences.contains { store.isLocalPublicHoliday($0) }
+        let layouts = TimelineLayoutHelper.layout(
+            occurrences: occurrences.filter { !$0.isAllDay && !store.isLocalPublicHoliday($0) },
+            on: day,
+            calendar: calendar
+        )
+        let totalHeight = hourHeight * 24.0
+        let isToday = DockIconManager.shared.isToday(day, calendar: calendar)
+        let nowY = CGFloat(currentMinutesOfDay(for: now, calendar: calendar) / 60.0) * hourHeight
+
                 ZStack(alignment: .topLeading) {
                     if isLocalHoliday {
                         store.localHolidayHighlightColor.opacity(colorScheme == .dark ? 0.11 : 0.07)
@@ -332,6 +377,8 @@ public struct DayView: View {
                         let horizontalInset: CGFloat = 8.0
                         let columnGap: CGFloat = 6.0
 
+                        let conflicts = TimelineLayoutHelper.conflictingIDs(layouts.map(\.occurrence))
+
                         ForEach(layouts) { item in
                             let totalCols = CGFloat(max(1, item.totalColumns))
                             let usableWidth = max(40.0, width - horizontalInset * 2 - columnGap * (totalCols - 1))
@@ -343,7 +390,9 @@ public struct DayView: View {
                             detailedEventCard(
                                 item: item,
                                 cardHeight: cardHeight,
-                                zoom: zoom
+                                zoom: zoom,
+                                day: day,
+                                hasConflict: conflicts.contains(item.occurrence.id)
                             )
                             .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
                             .offset(x: xOffset, y: yOffset)
@@ -368,28 +417,22 @@ public struct DayView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: totalHeight)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color(NSColor.separatorColor).opacity(0.6))
-                        .frame(width: 0.5)
-                }
-            }
-            .frame(height: totalHeight)
-        }
     }
 
     @ViewBuilder
     private func detailedEventCard(
         item: TimelineEventLayout,
         cardHeight: CGFloat,
-        zoom: Double
+        zoom: Double,
+        day: Date,
+        hasConflict: Bool
     ) -> some View {
         let occurrence = item.occurrence
         let calColor = store.color(forCalendarId: occurrence.calendarId)
         let calendarName = store.calendarItem(for: occurrence.calendarId)?.name
         let titleSize = max(11.0, min(16.0, 12.5 * zoom))
         let detailSize = max(9.5, min(13.5, 11.0 * zoom))
-        let key = "day_timed_\(occurrence.id)"
+        let key = "day_timed_\(occurrence.id)_\(Int(day.timeIntervalSince1970))"
 
         HStack(spacing: 0) {
             Rectangle()
@@ -398,6 +441,10 @@ public struct DayView: View {
 
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 5) {
+                    if hasConflict {
+                        ConflictMark(size: detailSize)
+                    }
+
                     Text(occurrence.title)
                         .font(.system(size: titleSize, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -472,8 +519,8 @@ public struct DayView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(
-                    calColor.opacity(activePopoverKey == key ? 0.95 : 0.45),
-                    lineWidth: activePopoverKey == key ? 1.5 : 0.75
+                    hasConflict ? Color.orange : calColor.opacity(activePopoverKey == key ? 0.95 : 0.45),
+                    lineWidth: hasConflict || activePopoverKey == key ? 1.5 : 0.75
                 )
         )
         .contentShape(Rectangle())
@@ -546,49 +593,46 @@ public struct DayView: View {
                     Text("No events today")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text("Double-click any time slot or click New Event to schedule.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 8) {
+                        let conflicts = TimelineLayoutHelper.conflictingIDs(occurrences)
                         ForEach(occurrences) { occurrence in
-                            agendaRow(occurrence: occurrence)
+                            agendaRow(occurrence: occurrence, hasConflict: conflicts.contains(occurrence.id))
                         }
                     }
                     .padding(12)
                 }
             }
 
-            Divider()
+            if !store.isReadOnly {
+                Divider()
 
-            Button {
-                openNewEvent(on: day, hour: 9, calendar: calendar)
-            } label: {
-                Label("New Event", systemImage: "plus")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.25 : 0.14))
-                    )
-                    .foregroundStyle(Color.accentColor)
+                Button {
+                    openNewEvent(on: day, hour: 9, calendar: calendar)
+                } label: {
+                    Label("New Event", systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.25 : 0.14))
+                        )
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .padding(12)
             }
-            .buttonStyle(.plain)
-            .disabled(store.isReadOnly)
-            .padding(12)
         }
         .background(Color(NSColor.controlBackgroundColor).opacity(0.4))
     }
 
     @ViewBuilder
-    private func agendaRow(occurrence: EventOccurrence) -> some View {
+    private func agendaRow(occurrence: EventOccurrence, hasConflict: Bool) -> some View {
         let calColor = store.color(forCalendarId: occurrence.calendarId)
         let calName = store.calendarItem(for: occurrence.calendarId)?.name ?? ""
         let key = "agenda_\(occurrence.id)"
@@ -601,6 +645,10 @@ public struct DayView: View {
 
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 4) {
+                    if hasConflict {
+                        ConflictMark(size: 10.5)
+                    }
+
                     Text(occurrence.title)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)

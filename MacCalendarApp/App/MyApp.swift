@@ -61,7 +61,6 @@ struct MyApp: App {
                     store.isPresentingSubscribeSheet = true
                 }
                 .keyboardShortcut("s", modifiers: [.option, .command])
-                .disabled(store.isReadOnly)
 
                 Button("Refresh All Subscriptions") {
                     Task {
@@ -136,6 +135,14 @@ struct MyApp: App {
             SettingsView(store: store)
                 .preferredColorScheme(store.appearance.colorScheme)
         }
+
+        Window("Logs", id: AppWindowID.logs) {
+            LogsView(store: store)
+                .preferredColorScheme(store.appearance.colorScheme)
+        }
+        .keyboardShortcut("l", modifiers: [.option, .command])
+        .defaultSize(width: 860, height: 520)
+        .defaultLaunchBehavior(.suppressed)
 
         MenuBarExtra("MacCalendar", systemImage: "calendar") {
             MenuBarCalendarView(store: store)

@@ -1,16 +1,18 @@
 import Foundation
 
 /// Built-in, read-only bank holiday calendars for Poland, the United Kingdom (England & Wales),
-/// and India covering 2026 through 2030.
+/// India and China covering 2026 through 2030.
 public nonisolated enum EmbeddedHolidaysProvider {
     public static let polandCalendarId = "holidays-pl"
     public static let ukCalendarId = "holidays-uk"
     public static let indiaCalendarId = "holidays-in"
+    public static let chinaCalendarId = "holidays-cn"
 
     public static let calendarIds: Set<String> = [
         polandCalendarId,
         ukCalendarId,
-        indiaCalendarId
+        indiaCalendarId,
+        chinaCalendarId
     ]
 
     /// Built-in holiday calendar definitions shown in the sidebar's Holidays section.
@@ -32,6 +34,12 @@ public nonisolated enum EmbeddedHolidaysProvider {
             name: "India Bank Holidays",
             hexColor: "#64D2FF",
             isVisible: true
+        ),
+        CalendarItem(
+            id: chinaCalendarId,
+            name: "China Public Holidays",
+            hexColor: "#FF9F0A",
+            isVisible: true
         )
     ]
 
@@ -43,16 +51,17 @@ public nonisolated enum EmbeddedHolidaysProvider {
         let notes: String
     }
 
-    /// Generates all read-only all-day holiday events for Poland, UK, and India from 2026 through 2030.
+    /// Generates all read-only all-day holiday events for Poland, UK, India, and China from 2026 through 2030.
     public static func allEvents(
         calendar: Calendar = BilingualDateFormatter.makeMondayFirstCalendar()
     ) -> [CalendarEvent] {
         var result: [CalendarEvent] = []
-        result.reserveCapacity(170)
+        result.reserveCapacity(235)
 
         result.append(contentsOf: makeEvents(polandEntries(), calendarId: polandCalendarId, location: "Poland", calendar: calendar))
         result.append(contentsOf: makeEvents(ukEntries(), calendarId: ukCalendarId, location: "United Kingdom", calendar: calendar))
         result.append(contentsOf: makeEvents(indiaEntries(), calendarId: indiaCalendarId, location: "India", calendar: calendar))
+        result.append(contentsOf: makeEvents(chinaEntries(), calendarId: chinaCalendarId, location: "China", calendar: calendar))
 
         return result
     }
@@ -208,6 +217,48 @@ public nonisolated enum EmbeddedHolidaysProvider {
                 HolidayEntry(year: year, month: diwali.0, day: diwali.1, title: "Diwali (Deepavali)", notes: gazettedNote),
                 HolidayEntry(year: year, month: guruNanak.0, day: guruNanak.1, title: "Guru Nanak Jayanti", notes: gazettedNote),
                 HolidayEntry(year: year, month: 12, day: 25, title: "Christmas Day", notes: gazettedNote)
+            ])
+        }
+        return entries
+    }
+
+    /// Statutory days only. The State Council announces bridge days and make-up workdays yearly.
+    private static func chinaEntries() -> [HolidayEntry] {
+        let note = "China statutory public holiday. Bridge days and make-up workdays announced yearly are not included."
+
+        // (year, springFestival, qingming, dragonBoat, midAutumn)
+        let yearlyMovable: [(Int, (Int, Int), (Int, Int), (Int, Int), (Int, Int))] = [
+            (2026, (2, 17), (4, 5), (6, 19), (9, 25)),
+            (2027, (2, 6), (4, 5), (6, 9), (9, 15)),
+            (2028, (1, 26), (4, 4), (5, 28), (10, 3)),
+            (2029, (2, 13), (4, 4), (6, 16), (9, 22)),
+            (2030, (2, 3), (4, 5), (6, 5), (9, 12))
+        ]
+
+        let gregorian = BilingualDateFormatter.makeMondayFirstCalendar()
+        var entries: [HolidayEntry] = []
+        for (year, spring, qingming, dragonBoat, midAutumn) in yearlyMovable {
+            // Eve plus the first three days of the lunar new year.
+            if let newYear = gregorian.date(from: DateComponents(year: year, month: spring.0, day: spring.1)) {
+                for offset in -1...2 {
+                    guard let date = gregorian.date(byAdding: .day, value: offset, to: newYear) else { continue }
+                    let parts = gregorian.dateComponents([.month, .day], from: date)
+                    entries.append(HolidayEntry(
+                        year: year, month: parts.month ?? 1, day: parts.day ?? 1,
+                        title: offset < 0 ? "Spring Festival Eve" : "Spring Festival", notes: note
+                    ))
+                }
+            }
+            entries.append(contentsOf: [
+                HolidayEntry(year: year, month: 1, day: 1, title: "New Year's Day", notes: note),
+                HolidayEntry(year: year, month: qingming.0, day: qingming.1, title: "Qingming Festival", notes: note),
+                HolidayEntry(year: year, month: 5, day: 1, title: "Labour Day", notes: note),
+                HolidayEntry(year: year, month: 5, day: 2, title: "Labour Day", notes: note),
+                HolidayEntry(year: year, month: dragonBoat.0, day: dragonBoat.1, title: "Dragon Boat Festival", notes: note),
+                HolidayEntry(year: year, month: midAutumn.0, day: midAutumn.1, title: "Mid-Autumn Festival", notes: note),
+                HolidayEntry(year: year, month: 10, day: 1, title: "National Day", notes: note),
+                HolidayEntry(year: year, month: 10, day: 2, title: "National Day", notes: note),
+                HolidayEntry(year: year, month: 10, day: 3, title: "National Day", notes: note)
             ])
         }
         return entries

@@ -24,7 +24,7 @@ flowchart TD
 
     subgraph State["Observable State (@Observable)"]
         STORE["CalendarStore (@MainActor)"]
-        PREFS["AppPreferences (Zoom 60%-200%, Appearance)"]
+        PREFS["AppPreferences (Layout, Appearance)"]
     end
 
     subgraph Services["Pure Swift & Async Services"]
@@ -63,12 +63,14 @@ flowchart TD
 | Layer | Component | Role |
 | :--- | :--- | :--- |
 | **State** | `CalendarStore` | Single source of truth for calendars, events, selected date, active view mode, search query, and occurrence queries. Coordinates async saves and subscription refreshes. |
-| **State** | `AppPreferences` | Stores local zoom scale (`0.60...2.00`), appearance override (`System` / `Light` / `Dark`), and sidebar visibility, backed by `UserDefaults`. |
+| **State** | `AppPreferences` | Stores the layout (compact/normal/large), appearance, view mode, hour lines, holiday country and read-only mode (on by default), backed by `UserDefaults`. |
 | **Formatting** | `BilingualDateFormatter` | Enforces ISO-8601 Monday-first calendar math (`firstWeekday = 2`) and canonical `English / Polish` nominative month titles across every view. |
 | **Parsing** | `ICalParser` | Pure-Swift RFC 5545 parser converting raw `.ics` data into a `ParsedICalendar` of `CalendarEvent` records. |
 | **Recurrence** | `RecurrenceExpander` | Expands stored `CalendarEvent` records with `RecurrenceRule` and `exceptionDates` into concrete `EventOccurrence` values for any visible date range. |
 | **Layout** | `TimelineLayoutHelper` | Pure geometry calculator assigning column indices and widths to overlapping timed events in Day and Week timelines. |
-| **Networking** | `SubscriptionService` | Fetches and parses remote feeds via `URLSession` off the main actor. `webcal://`, `webcals://` and `http://` (App Transport Security blocks plain HTTP) are rewritten to `https://`. `CalendarStore` runs the periodic refresh loop and waits a full interval after a failed attempt. |
+| **Networking** | `SubscriptionService`, `FeedLoader` | Fetches and parses remote feeds off the main actor, one ephemeral `URLSession` per fetch with the subscription's proxy, authentication, pinned certificates and redirect rules. `webcal://`, `webcals://` and (unless allowed) `http://` are rewritten to `https://`. `CalendarStore` runs the periodic refresh loop and waits a full interval after a failed attempt. |
+| **Secrets** | `CredentialStore` | Passwords, tokens and proxy passwords in the Keychain; `SubscriptionConnection` in the JSON holds only non-secret settings. |
+| **Diagnostics** | `AppLog`, `LogsView` | Redacted, rotating in-app log with an in-memory fallback. |
 | **Persistence** | `PersistenceManager` | Performs atomic JSON encoding/decoding of the entire calendar database inside the sandboxed Application Support directory. |
 
 ---
@@ -123,7 +125,7 @@ MacCalendarApp stores all data locally without EventKit or Core Data migration c
 - **Location**: `<Sandbox Container>/Library/Application Support/MacCalendarApp/calendar-store.json`
 - **Atomicity**: Writes to a temporary file and renames into place to prevent corruption on crash or power loss.
 - **Unreadable File**: If the file cannot be loaded, it is moved to `calendar-store.unreadable-<UUID>.json` and the user is told. If it cannot be moved, nothing is saved over it.
-- **Preferences**: Lightweight UI preferences (`zoomScale`, `appearanceMode`, `isSidebarVisible`) live in `UserDefaults` via `AppPreferences`.
+- **Preferences**: Lightweight UI preferences live in `UserDefaults` via `AppPreferences`.
 
 ### JSON Schema (`CalendarStoreSnapshot`)
 
@@ -183,7 +185,7 @@ Absent optional keys mean "no value". `bySetPos` appears in a rule only when set
 | Store | Backing Medium | Contents |
 | :--- | :--- | :--- |
 | `PersistenceManager` | `calendar-store.json` | Calendars (local & subscribed), events, recurrence rules, exception dates, subscription metadata |
-| `AppPreferences` | `UserDefaults` | Zoom scale (`0.60`–`2.00`), appearance mode (`system` / `light` / `dark`), view state |
+| `AppPreferences` | `UserDefaults` | Layout, appearance, view state |
 
 ---
 
