@@ -4,6 +4,18 @@ This document defines the architectural rules, invariants, coding conventions, a
 
 ---
 
+## Product Principle: A Lookup Tool, Not a Scheduling Tool
+
+MacCalendarApp exists to let its user quickly **see** what is going on and **discover potential conflicts**. It is not a scheduling tool. Every change is judged against this first.
+
+- Viewing comes first: the views must be easy to read at a glance and easy to scroll.
+- Prefer fewer functions, each perfected, over many functions.
+- Do not add switches, settings or options for edge cases. Pick one good behavior.
+- Do not add scheduling or event-management features unless the owner explicitly asks for them.
+- The menu bar item is a plain calendar icon (no day number), and its popover shows no day agenda.
+
+---
+
 ## Core Architectural Rules
 
 1. **SwiftUI + Observation (`@Observable`) + Swift Concurrency Only**
@@ -76,7 +88,7 @@ This document defines the architectural rules, invariants, coding conventions, a
 | `MacCalendarApp/Views/Sheets/CalendarEditSheet.swift` | Create/edit local calendar name and color swatch |
 | `MacCalendarApp/Views/Sheets/ICalImportSheet.swift` | Preview parsed `.ics` events, pick or create destination calendar, report added/updated counts |
 | `MacCalendarApp/Views/Sheets/SubscribeCalendarSheet.swift` | Add/edit remote `https://` or `webcal://` calendar feed and refresh cadence |
-| `MacCalendarApp/Views/MenuBar/MenuBarCalendarView.swift` | Menu Bar popover showing bilingual mini-month, today's agenda, and "Open Calendar" trigger |
+| `MacCalendarApp/Views/MenuBar/MenuBarCalendarView.swift` | Menu Bar popover showing bilingual mini-month and "Open Calendar" trigger |
 | `MacCalendarAppTests/` | Swift Testing (`import Testing`) unit tests covering formatting, parsing, recurrence, layout, and store |
 
 ---

@@ -4,6 +4,10 @@ This document describes the internal architecture of **MacCalendarApp**, includi
 
 ---
 
+**Product principle:** this is a lookup tool, not a scheduling tool. Design for quickly seeing what is going on and spotting potential conflicts, with fewer, well-finished functions instead of edge-case switches (see [AGENTS.md](../AGENTS.md)).
+
+---
+
 ## 1. High-Level Architecture & State Flow
 
 MacCalendarApp uses a unidirectional, SwiftUI-native state architecture powered by the **Observation** framework (`@Observable`) and **Swift Concurrency** (`async`/`await`). There is zero Combine usage and zero EventKit coupling.
@@ -216,7 +220,7 @@ sequenceDiagram
 
 1. **Single-Instance Primary Window**: Declared via `Window("MacCalendar", id: "main-calendar")` rather than `WindowGroup`, preventing accidental duplicate main windows.
 2. **Reliable Dock Reopen**: `AppDelegate` implements `applicationShouldHandleReopen(_:hasVisibleWindows:)`. When no primary window is visible, it invokes the registered SwiftUI `openWindow(id: "main-calendar")` handler (or deminiaturizes and orders front an existing hidden/minimized window) and calls `NSApp.activate()`.
-3. **Day Change & Wake**: `DockIconManager` listens for `NSCalendarDayChanged` and `NSWorkspace.didWakeNotification`. Its observable `today` drives the Dock icon, the menu bar day number, and the "Today" highlight in every calendar view.
+3. **Day Change & Wake**: `DockIconManager` listens for `NSCalendarDayChanged` and `NSWorkspace.didWakeNotification`. Its observable `today` drives the Dock icon and the "Today" highlight in every calendar view.
 
 ---
 

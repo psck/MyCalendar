@@ -5,7 +5,6 @@ import SwiftUI
 struct MyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = CalendarStore()
-    @State private var dockIconManager = DockIconManager.shared
 
     private var appearanceBinding: Binding<AppAppearance> {
         Binding(
@@ -138,15 +137,9 @@ struct MyApp: App {
                 .preferredColorScheme(store.appearance.colorScheme)
         }
 
-        MenuBarExtra {
+        MenuBarExtra("MacCalendar", systemImage: "calendar") {
             MenuBarCalendarView(store: store)
                 .preferredColorScheme(store.appearance.colorScheme)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "calendar")
-                Text("\(dockIconManager.currentDayNumber)")
-                    .monospacedDigit()
-            }
         }
         .menuBarExtraStyle(.window)
         #endif

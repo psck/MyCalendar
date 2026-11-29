@@ -1,16 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Compact macOS Menu Bar quick-view popover displaying a bilingual mini month calendar,
-/// the selected day's agenda, quick event creation, and a one-click launcher for the main window.
+/// Compact macOS Menu Bar quick-view popover displaying a bilingual mini month calendar
+/// and a one-click launcher for the main window.
 public struct MenuBarCalendarView: View {
     @Bindable private var store: CalendarStore
     @Environment(\.openWindow) private var openWindow
 
     @State private var displayedMonth: Date
-    @State private var isPresentingQuickEventSheet: Bool = false
-
-    private static let appleCalendarRed = Color(hex: "#FF3B30")
 
     public init(store: CalendarStore) {
         self._store = Bindable(store)
@@ -41,10 +38,6 @@ public struct MenuBarCalendarView: View {
 
             Divider()
 
-            selectedDayAgendaSection
-
-            Divider()
-
             footerBar
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -62,9 +55,6 @@ public struct MenuBarCalendarView: View {
             if displayedComps.year != selectedComps.year || displayedComps.month != selectedComps.month {
                 displayedMonth = newDate
             }
-        }
-        .sheet(isPresented: $isPresentingQuickEventSheet) {
-            EventEditSheet(store: store, initialDate: store.selectedDate)
         }
     }
 
@@ -113,135 +103,6 @@ public struct MenuBarCalendarView: View {
                 .help("Next Month")
             }
         }
-    }
-
-    // MARK: - Selected Day Agenda
-
-    private var selectedDayAgendaSection: some View {
-        let occurrences = store.occurrences(on: store.selectedDate)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(
-                    BilingualDateFormatter.bilingualDayTitle(
-                        for: store.selectedDate,
-                        calendar: store.calendar
-                    )
-                )
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    isPresentingQuickEventSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Self.appleCalendarRed))
-                }
-                .buttonStyle(.plain)
-                .help("New Event on Selected Day")
-                .disabled(store.isReadOnly)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-
-            if occurrences.isEmpty {
-                VStack(spacing: 6) {
-                    Text("No events scheduled")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Button("Add Event") {
-                        isPresentingQuickEventSheet = true
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .disabled(store.isReadOnly)
-                }
-                .frame(maxWidth: .infinity, minHeight: 88)
-                .padding(.bottom, 8)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(occurrences) { occurrence in
-                            agendaRow(for: occurrence)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                }
-                .frame(minHeight: 96, maxHeight: 196)
-            }
-        }
-    }
-
-    private func agendaRow(for occurrence: EventOccurrence) -> some View {
-        Button {
-            store.selectDate(occurrence.startDate)
-            openMainCalendarWindow()
-        } label: {
-            HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(store.color(forCalendarId: occurrence.calendarId))
-                    .frame(width: 4, height: 32)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(occurrence.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        if occurrence.isRecurringInstance {
-                            Image(systemName: "repeat")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if occurrence.isReadOnly {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(
-                            BilingualDateFormatter.timeRangeString(
-                                start: occurrence.startDate,
-                                end: occurrence.endDate,
-                                isAllDay: occurrence.isAllDay
-                            )
-                        )
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-
-                        if !occurrence.location.isEmpty {
-                            Text("• \(occurrence.location)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(0.045))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Footer

@@ -4,6 +4,12 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
 
 ---
 
+## Purpose
+
+This is a **lookup tool, not a scheduling tool**. It is for quickly **seeing** what is going on and **discovering potential conflicts**. It favors a few functions that are perfected and easy to view and scroll over many switches for edge cases.
+
+---
+
 ## Features
 
 - **Native macOS Calendar Layout**
@@ -12,7 +18,7 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
   - Four complete calendar views: **Day**, **Week**, **Month**, and **Year**.
   - Event creation and editing sheet with recurrence rules, plus a quick event inspector popover. Deleting an event or calendar, or unsubscribing, asks for confirmation.
   - Event links are clickable only for `http`, `https`, `mailto`, `tel`, `msteams`, and `zoommtg` addresses; anything else is shown as plain text.
-  - Lightweight **Menu Bar** quick-view popover running alongside the standard Dock icon.
+  - **Menu Bar** calendar icon that opens a mini-month popover, running alongside the standard Dock icon.
 - **Bilingual English / Polish Month Names**
   - Every month header consistently displays both the English and Polish nominative month names (e.g., `November / Listopad 2026`) across the toolbar, Month, Week (including cross-month ranges), Day, Year, Sidebar mini-month, and Menu Bar views.
   - Uses English weekday abbreviations (`MON`–`SUN`) with **Monday** as the first day of the week (ISO-8601).
@@ -26,7 +32,7 @@ A native macOS Calendar application built with **SwiftUI**, the **Observation** 
   - Settings also sets the day number size (Month and Week views) and which Day/Week hour lines are emphasized (every 2 hours by default, or off).
   - The Day view agenda panel is off by default; turn it on in Settings (it appears when the window is wide enough).
 - **Dynamic Dock Icon & Single-Window Lifecycle**
-  - Live calendar Dock icon (`DockIconManager`) displaying the current month and day. It, the menu bar day number, and the "Today" highlight refresh when the calendar day changes and upon waking from sleep.
+  - Live calendar Dock icon (`DockIconManager`) displaying the current month and day. It and the "Today" highlight refresh when the calendar day changes and upon waking from sleep.
   - Single-instance primary window (`Window("MacCalendar", id: "main-calendar")`) backed by `AppDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` so clicking the Dock icon always restores, reveals, and focuses the main calendar window.
 - **Read-Only Mode**
   - Optional **Settings > Editing > Read-Only Mode** toggle that blocks creating, editing, deleting, and importing events and invites, and changing calendars. Show/hide and subscription refresh remain available.
@@ -129,7 +135,7 @@ MacCalendarApp/
 │       │   ├── ICalImportSheet.swift      # .ics import preview, target calendar picker & dedup
 │       │   └── SubscribeCalendarSheet.swift # Remote https:// or webcal:// subscription setup
 │       └── MenuBar/
-│           └── MenuBarCalendarView.swift  # MenuBarExtra mini-month & upcoming events view
+│           └── MenuBarCalendarView.swift  # MenuBarExtra mini-month popover
 └── MacCalendarAppTests/
     ├── BilingualDateFormatterTests.swift  # Bilingual month names, ISO-8601 week boundaries
     ├── ICalParserTests.swift              # Folding, UTF-8/Polish, timezones, DURATION, RRULE

@@ -329,7 +329,6 @@ struct UIAuditTests {
         let stale = date(calendar, 2020, 1, 15, 12)
         manager.updateIcon(for: stale)
         #expect(manager.isToday(stale, calendar: calendar))
-        #expect(manager.currentDayNumber == 15)
 
         // The observer task subscribes asynchronously, so keep posting until it has reacted.
         for _ in 0..<200 where manager.isToday(stale, calendar: calendar) {

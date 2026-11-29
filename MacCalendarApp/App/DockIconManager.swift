@@ -9,14 +9,9 @@ import Observation
 public final class DockIconManager {
     public static let shared = DockIconManager()
 
-    /// Start of the current day, refreshed on day change and wake. Drives the Dock icon, the
-    /// Menu Bar label and the "Today" highlight in every calendar view.
+    /// Start of the current day, refreshed on day change and wake. Drives the Dock icon
+    /// and the "Today" highlight in every calendar view.
     public private(set) var today: Date
-
-    /// Current calendar day number (1...31).
-    public var currentDayNumber: Int {
-        BilingualDateFormatter.makeMondayFirstCalendar().component(.day, from: today)
-    }
 
     @ObservationIgnored private var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
