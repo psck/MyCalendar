@@ -575,28 +575,53 @@ struct CalendarStoreTests {
         #expect(store.searchResults.map(\.title) == ["Sync today", "Sync later", "Sync recent", "Sync old"])
     }
 
-    @Test("Zoom controls adjust and clamp zoomLevel within AppPreferences bounds")
-    func zoomClamping() {
+    @Test("Layout, day number size, and hour line interval are validated and persisted")
+    func layoutPreferences() {
         let env = IsolatedEnvironment()
         defer { env.cleanup() }
 
         let store = env.makeStore()
-        #expect(store.zoomLevel == AppPreferences.defaultZoom)
+        #expect(store.layoutDensity == .compact)
+        #expect(store.dayFontSize == AppPreferences.defaultDayFontSize)
+        #expect(store.hourLineInterval == 2)
+        #expect(!store.showDayAgenda)
 
-        store.zoomIn()
-        #expect(abs(store.zoomLevel - (AppPreferences.defaultZoom + AppPreferences.zoomStep)) < 0.0001)
+        store.showDayAgenda = true
+        store.dayFontSize = 99
+        #expect(store.dayFontSize == AppPreferences.dayFontSizeRange.upperBound)
+        store.hourLineInterval = 5
+        #expect(store.hourLineInterval == 2)
 
-        store.zoomOut()
-        #expect(abs(store.zoomLevel - AppPreferences.defaultZoom) < 0.0001)
+        store.layoutDensity = .large
+        store.dayFontSize = 10.5
+        store.hourLineInterval = 0
 
-        store.setZoom(10.0)
-        #expect(store.zoomLevel == AppPreferences.maxZoom)
+        let reloaded = env.makeStore()
+        #expect(reloaded.layoutDensity == .large)
+        #expect(reloaded.dayFontSize == 10.5)
+        #expect(reloaded.hourLineInterval == 0)
+        #expect(reloaded.showDayAgenda)
 
-        store.setZoom(0.1)
-        #expect(store.zoomLevel == AppPreferences.minZoom)
+        let emphasized = (0..<24).filter { AppPreferences.isEmphasizedHour($0, interval: 2) }
+        #expect(emphasized == Array(stride(from: 0, to: 24, by: 2)))
+        #expect(!AppPreferences.isEmphasizedHour(8, interval: 0))
+    }
 
-        store.resetZoom()
-        #expect(store.zoomLevel == AppPreferences.defaultZoom)
+    @Test("goToToday brings both the main view and a browsed mini month back to today")
+    func goToTodayResetsMiniMonth() {
+        let env = IsolatedEnvironment()
+        defer { env.cleanup() }
+
+        let store = env.makeStore()
+        let today = store.calendar.startOfDay(for: Date())
+        // The main view is already on today; only the mini month has been browsed away.
+        store.miniMonthDate = makeLocalDate(year: 2001, month: 3, day: 1, hour: 0)
+        store.goToToday()
+        #expect(store.displayedDate == today)
+        #expect(store.miniMonthDate == today)
+
+        store.selectDate(makeLocalDate(year: 2030, month: 5, day: 7, hour: 0))
+        #expect(store.miniMonthDate == store.displayedDate)
     }
 
     @Test("searchResults matches title, location, and notes across visible calendars")

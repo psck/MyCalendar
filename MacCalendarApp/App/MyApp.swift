@@ -17,6 +17,14 @@ struct MyApp: App {
         )
     }
 
+    private func shortcutKey(for density: LayoutDensity) -> KeyEquivalent {
+        switch density {
+        case .compact: return "-"
+        case .normal: return "0"
+        case .large: return "+"
+        }
+    }
+
     var body: some Scene {
         Window("MacCalendar", id: AppWindowID.mainCalendar) {
             ContentView(store: store, appDelegate: appDelegate)
@@ -105,20 +113,14 @@ struct MyApp: App {
 
                 Divider()
 
-                Button("Zoom In") {
-                    store.zoomIn()
+                // Toggles rather than a Picker so each layout can keep a keyboard shortcut.
+                ForEach(LayoutDensity.allCases) { density in
+                    Toggle("\(density.displayName) Layout", isOn: Binding(
+                        get: { store.layoutDensity == density },
+                        set: { _ in store.layoutDensity = density }
+                    ))
+                    .keyboardShortcut(shortcutKey(for: density), modifiers: .command)
                 }
-                .keyboardShortcut("+", modifiers: .command)
-
-                Button("Zoom Out") {
-                    store.zoomOut()
-                }
-                .keyboardShortcut("-", modifiers: .command)
-
-                Button("Actual Size") {
-                    store.resetZoom()
-                }
-                .keyboardShortcut("0", modifiers: .command)
 
                 Divider()
 

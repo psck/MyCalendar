@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Native macOS Calendar Month view with Monday–Sunday columns, bilingual English / Polish header,
-/// zoom-responsive row heights & typography, weekend shading, overflow day popovers, and event inspection.
+/// layout-dependent row heights & typography, weekend shading, overflow day popovers, and event inspection.
 public struct MonthView: View {
     private let store: CalendarStore
 
@@ -19,7 +19,7 @@ public struct MonthView: View {
         let cal = store.calendar
         let weeks = makeWeeks(for: store.displayedDate, calendar: cal)
         let gridData = computeMonthData(for: weeks, calendar: cal)
-        let zoom = store.zoomLevel
+        let zoom = store.layoutDensity.scale
 
         VStack(spacing: 0) {
             // Bilingual Month / Year Sub-Header
@@ -30,35 +30,25 @@ public struct MonthView: View {
 
             Divider()
 
-            // Month Grid (fits window at <= 1.05 zoom; scrolls vertically when zoomed in > 1.05)
+            // Month Grid (Compact and Normal fill the window; Large uses tall rows and scrolls)
             GeometryReader { geometry in
                 let rowCount = CGFloat(max(1, weeks.count))
-                let availableHeight = max(280, geometry.size.height)
-                let isScrollableZoom = zoom > 1.05
-                let rowHeight: CGFloat = isScrollableZoom
-                    ? max(108.0, availableHeight / rowCount) * zoom
-                    : max(56.0, availableHeight / rowCount)
+                let fitHeight = max(280, geometry.size.height) / rowCount
+                let isLarge = store.layoutDensity == .large
+                let rowHeight = max(isLarge ? 140 : 56, fitHeight)
+                let grid = monthGridContent(
+                    weeks: weeks,
+                    eventsByDay: gridData.events,
+                    holidaysByDay: gridData.localHolidays,
+                    rowHeight: rowHeight,
+                    zoom: zoom,
+                    calendar: cal
+                )
 
-                if isScrollableZoom {
-                    ScrollView(.vertical) {
-                        monthGridContent(
-                            weeks: weeks,
-                            eventsByDay: gridData.events,
-                            holidaysByDay: gridData.localHolidays,
-                            rowHeight: rowHeight,
-                            zoom: zoom,
-                            calendar: cal
-                        )
-                    }
+                if isLarge {
+                    ScrollView(.vertical) { grid }
                 } else {
-                    monthGridContent(
-                        weeks: weeks,
-                        eventsByDay: gridData.events,
-                        holidaysByDay: gridData.localHolidays,
-                        rowHeight: rowHeight,
-                        zoom: zoom,
-                        calendar: cal
-                    )
+                    grid
                 }
             }
         }
@@ -164,10 +154,10 @@ public struct MonthView: View {
         let isLocalHoliday = !localHolidays.isEmpty
         let holidayTitle = localHolidays.map(\.title).joined(separator: " • ")
         let dayNumber = calendar.component(.day, from: day)
-        let dayFontSize = max(10.5, min(18.0, 12.5 * zoom))
+        let dayFontSize = CGFloat(store.dayFontSize)
         let eventFontSize = max(9.5, min(16.0, 11.0 * zoom))
         let pillHeight = max(16.0, 19.0 * zoom)
-        let badgeSize = max(20.0, 23.0 * zoom)
+        let badgeSize = dayFontSize * 1.85
         let headerSpace = badgeSize + 10.0
         let itemSpacing: CGFloat = 2.0
         let usableHeight = max(0, rowHeight - headerSpace - 4.0)

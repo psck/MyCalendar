@@ -6,12 +6,10 @@ import SwiftUI
 public struct SidebarView: View {
     private let store: CalendarStore
 
-    @State private var miniMonthDate: Date
     @State private var hoveredCalendarId: String?
 
     public init(store: CalendarStore) {
         self.store = store
-        self._miniMonthDate = State(initialValue: store.displayedDate)
     }
 
     public var body: some View {
@@ -19,19 +17,19 @@ public struct SidebarView: View {
             // Top Mini Month
             MiniMonthView(
                 store: store,
-                displayedMonth: miniMonthDate,
+                displayedMonth: store.miniMonthDate,
                 onSelectDate: { date in
                     store.selectDate(date)
                 },
                 onNavigateMonth: { delta in
-                    if let next = store.calendar.date(byAdding: .month, value: delta, to: miniMonthDate) {
-                        miniMonthDate = next
+                    if let next = store.calendar.date(byAdding: .month, value: delta, to: store.miniMonthDate) {
+                        store.miniMonthDate = next
                     }
                 }
             )
+            .frame(maxWidth: 210)
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
+            .padding(.vertical, 6)
 
             Divider()
 
@@ -52,12 +50,6 @@ public struct SidebarView: View {
             footerBar
         }
         .background(Color(NSColor.controlBackgroundColor).opacity(0.45))
-        .onChange(of: store.displayedDate) { _, newDate in
-            let cal = store.calendar
-            if !cal.isDate(miniMonthDate, equalTo: newDate, toGranularity: .month) {
-                miniMonthDate = newDate
-            }
-        }
     }
 
     // MARK: - Local Calendars Section

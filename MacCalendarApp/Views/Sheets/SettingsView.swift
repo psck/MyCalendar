@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Native macOS Settings window allowing the user to configure their location/country
-/// (for whole-day public holiday highlighting), appearance, and default view zoom.
+/// (for whole-day public holiday highlighting), appearance, layout, day number size, and hour lines.
 public struct SettingsView: View {
     @Bindable private var store: CalendarStore
 
@@ -54,21 +54,31 @@ public struct SettingsView: View {
                     }
                 }
 
-                HStack {
-                    Text("View Zoom")
-                    Spacer()
-                    Text("\(Int((store.zoomLevel * 100).rounded()))%")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Button("Reset") {
-                        store.resetZoom()
+                Picker("Layout", selection: $store.layoutDensity) {
+                    ForEach(LayoutDensity.allCases) { density in
+                        Text(density.displayName).tag(density)
                     }
-                    .controlSize(.small)
-                    .disabled(abs(store.zoomLevel - AppPreferences.defaultZoom) < 0.001)
+                }
+                .pickerStyle(.segmented)
+
+                Stepper(
+                    "Day number size: \(store.dayFontSize.formatted()) pt",
+                    value: $store.dayFontSize,
+                    in: AppPreferences.dayFontSizeRange,
+                    step: 0.5
+                )
+
+                Toggle("Show Day Agenda panel", isOn: $store.showDayAgenda)
+
+                Picker("Emphasize hour lines", selection: $store.hourLineInterval) {
+                    ForEach(AppPreferences.hourLineIntervals, id: \.self) { hours in
+                        Text(hours == 0 ? "Off" : hours == 1 ? "Every hour" : "Every \(hours) hours")
+                            .tag(hours)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440, height: 390)
+        .frame(width: 440, height: 520)
     }
 }

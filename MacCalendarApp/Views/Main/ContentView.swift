@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Main application window shell hosting the calendar sidebar, active calendar view canvas,
-/// native macOS toolbar, pinch-to-zoom, `.ics` drag-and-drop/file import, and modal sheets.
+/// native macOS toolbar, `.ics` drag-and-drop/file import, and modal sheets.
 public struct ContentView: View {
     @Bindable private var store: CalendarStore
     private let appDelegate: AppDelegate?
@@ -13,7 +13,6 @@ public struct ContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isShowingSearchPopover: Bool = false
     @State private var isDropTargeted: Bool = false
-    @State private var pinchBaseZoom: Double?
 
     private static let icsContentType: UTType = UTType(filenameExtension: "ics") ?? .data
     private static let appleCalendarRed = Color(hex: "#FF3B30")
@@ -31,7 +30,6 @@ public struct ContentView: View {
             calendarCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
-                .simultaneousGesture(pinchToZoomGesture)
                 .onDrop(of: store.isReadOnly ? [] : [.fileURL], isTargeted: $isDropTargeted) { providers in
                     handleDroppedProviders(providers)
                 }
@@ -42,7 +40,7 @@ public struct ContentView: View {
                 }
                 .navigationTitle("")
         }
-        .frame(minWidth: 880, minHeight: 580)
+        .frame(minWidth: 880, minHeight: 500)
         .toolbar {
             leadingToolbarItems
             principalToolbarItem
@@ -131,31 +129,6 @@ public struct ContentView: View {
 
     // MARK: - Toolbar
 
-    private var periodTitle: String {
-        switch store.viewMode {
-        case .day:
-            return BilingualDateFormatter.bilingualDayTitle(
-                for: store.displayedDate,
-                calendar: store.calendar
-            )
-        case .week:
-            return BilingualDateFormatter.bilingualWeekTitle(
-                containing: store.displayedDate,
-                calendar: store.calendar
-            )
-        case .month:
-            return BilingualDateFormatter.bilingualMonthYear(
-                for: store.displayedDate,
-                calendar: store.calendar
-            )
-        case .year:
-            return BilingualDateFormatter.yearTitle(
-                for: store.displayedDate,
-                calendar: store.calendar
-            )
-        }
-    }
-
     @ToolbarContentBuilder
     private var leadingToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
@@ -179,12 +152,6 @@ public struct ContentView: View {
                 }
                 .help("Next Period (⌘→)")
             }
-
-            Text(periodTitle)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.leading, 4)
         }
     }
 
@@ -198,15 +165,16 @@ public struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 240)
+            .controlSize(.small)
+            .frame(width: 180)
         }
+        // The view switcher is the last thing to go into the overflow menu.
+        .visibilityPriority(.high)
     }
 
     @ToolbarContentBuilder
     private var trailingToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            zoomControls
-
             appearanceMenu
 
             SettingsLink {
@@ -233,49 +201,6 @@ public struct ContentView: View {
             .help("New Event (⌘N)")
             .disabled(store.isReadOnly)
         }
-    }
-
-    private var zoomControls: some View {
-        HStack(spacing: 2) {
-            Button {
-                store.zoomOut()
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .disabled(store.zoomLevel <= AppPreferences.minZoom + 0.001)
-            .help("Zoom Out (⌘-)")
-
-            Button {
-                store.resetZoom()
-            } label: {
-                Text("\(Int((store.zoomLevel * 100).rounded()))%")
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .frame(minWidth: 38)
-            }
-            .buttonStyle(.borderless)
-            .help("Reset Zoom to 100% (⌘0)")
-
-            Button {
-                store.zoomIn()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .disabled(store.zoomLevel >= AppPreferences.maxZoom - 0.001)
-            .help("Zoom In (⌘+)")
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
     }
 
     private var appearanceMenu: some View {
@@ -333,21 +258,7 @@ public struct ContentView: View {
         }
     }
 
-    // MARK: - Pinch-to-Zoom & Drag-and-Drop
-
-    private var pinchToZoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                if pinchBaseZoom == nil {
-                    pinchBaseZoom = store.zoomLevel
-                }
-                let base = pinchBaseZoom ?? store.zoomLevel
-                store.setZoom(base * Double(value.magnification))
-            }
-            .onEnded { _ in
-                pinchBaseZoom = nil
-            }
-    }
+    // MARK: - Drag-and-Drop
 
     private var icsDropOverlay: some View {
         ZStack {
